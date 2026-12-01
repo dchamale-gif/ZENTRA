@@ -1,7 +1,6 @@
 const authPool = require('../db/authConnection');
 const { leerComprobante } = require('../utils/comprobantes');
-const { generarFactura } = require('../utils/pdfFactura');
-const { FACTURA_SELECT, mapFactura } = require('./facturasPlataformaController');
+const { FACTURA_SELECT, mapFactura, leerFacturaSat, enviarArchivoSat } = require('./facturasPlataformaController');
 
 // Suscripción de la empresa a BotEngine, vista desde su ERP (solo administradores):
 // forma de pago (transferencia o tarjeta), facturas de BotEngine y comprobantes de transferencia.
@@ -36,6 +35,8 @@ const facturaCliente = (row) => {
     estado: factura.estado,
     pagadaEn: factura.pagadaEn,
     enlacePago: factura.enlacePago,
+    // La factura de la SAT que adjuntó soporte; sin ella no hay archivo que descargar.
+    facturaSat: Boolean(factura.facturaSat),
     comprobantes: factura.comprobantes.map((c) => ({
       id: c.id, estado: c.estado, referencia: c.referencia, fechaPago: c.fechaPago,
       motivoRechazo: c.motivoRechazo, subidoAt: c.subidoAt, nombreArchivo: c.nombreArchivo
@@ -157,17 +158,15 @@ const subirComprobante = async (req, res) => {
   }
 };
 
-/** GET /api/suscripcion/facturas/:id/pdf */
+/** GET /api/suscripcion/facturas/:id/pdf — la factura de la SAT que adjuntó soporte. */
 const pdfFactura = async (req, res) => {
   try {
-    await facturaDeLaEmpresa(authPool, req);
-    const { rows } = await authPool.query(`${FACTURA_SELECT} WHERE f.id = $1`, [Number(req.params.id)]);
-    const pdf = await generarFactura(rows[0]);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="${rows[0].numero}.pdf"`);
-    res.send(pdf);
+    const factura = await facturaDeLaEmpresa(authPool, req);
+    const sat = await leerFacturaSat(factura.id);
+    if (!sat) throw httpError(404, 'Tu factura de la SAT aún no está lista; te la enviamos por correo en cuanto la emitamos');
+    enviarArchivoSat(res, factura, sat);
   } catch (error) {
-    sendError(res, error, 'Error generando el PDF de la factura');
+    sendError(res, error, 'Error obteniendo la factura');
   }
 };
 

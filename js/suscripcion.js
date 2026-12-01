@@ -113,10 +113,15 @@ const SuscripcionModule = {
                 botones.push(`<button class="btn btn-primary btn-sm" type="button" data-suscripcion="subir" data-id="${factura.id}"><i class="fas fa-paperclip" aria-hidden="true"></i> ${ultimo?.estado === 'rechazado' ? 'Subir otro comprobante' : 'Adjuntar comprobante'}</button>`);
             }
         }
-        if (!compacto) {
-            botones.push(`<button class="btn btn-secondary btn-sm" type="button" data-suscripcion="pdf" data-id="${factura.id}"><i class="fas fa-file-pdf" aria-hidden="true"></i> PDF</button>`);
-        }
+        if (!compacto) botones.push(this.botonFactura(factura));
         return botones.join(' ');
+    },
+
+    // La factura electrónica la emite BotEngine en la SAT y la adjunta; antes de eso no hay archivo.
+    botonFactura(factura) {
+        return factura.facturaSat
+            ? `<button class="btn btn-secondary btn-sm" type="button" data-suscripcion="pdf" data-id="${factura.id}"><i class="fas fa-file-invoice" aria-hidden="true"></i> Factura</button>`
+            : '';
     },
 
     estadoComprobante(factura) {
@@ -180,7 +185,7 @@ const SuscripcionModule = {
                 <td class="text-right">${formatQ(factura.total)}</td>
                 <td>${this.fecha(factura.fechaVencimiento)}</td>
                 <td><span class="badge ${clase}">${texto}</span>${factura.estado === 'pagada' && factura.pagadaEn ? `<small class="cierre-sub">el ${this.fecha(factura.pagadaEn)}</small>` : ''}${estado ? `<small class="cierre-sub">${this.escape(estado)}</small>` : ''}</td>
-                <td class="text-right suscripcion-acciones">${porPagar ? this.accionesFactura(factura) : `<button class="btn btn-secondary btn-sm" type="button" data-suscripcion="pdf" data-id="${factura.id}"><i class="fas fa-file-pdf" aria-hidden="true"></i> PDF</button>`}</td>
+                <td class="text-right suscripcion-acciones">${porPagar ? this.accionesFactura(factura) : (this.botonFactura(factura) || '<small class="cierre-sub">Factura en proceso</small>')}</td>
             </tr>`;
         }).join('');
     },

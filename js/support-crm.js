@@ -192,7 +192,11 @@ const conceptOf = (factura) => factura.items.map(item => item.descripcion).join(
 
 const invoiceActions = (factura) => [
     factura.comprobantes?.length ? `<button class="${factura.comprobantesPorRevisar ? 'primary' : 'secondary'}" type="button" data-invoice="comprobantes" data-id="${factura.id}"><i class="fas fa-receipt" aria-hidden="true"></i> ${factura.comprobantesPorRevisar ? 'Revisar comprobante' : `Comprobantes (${factura.comprobantes.length})`}</button>` : '',
-    `<button class="secondary" type="button" data-invoice="pdf" data-id="${factura.id}" title="Ver PDF"><i class="fas fa-file-pdf" aria-hidden="true"></i> PDF</button>`,
+    // La factura se emite a mano en la SAT y se adjunta aquí; el ERP ya no genera la suya.
+    factura.facturaSat
+        ? `<button class="secondary" type="button" data-invoice="pdf" data-id="${factura.id}" title="Ver la factura de la SAT"><i class="fas fa-file-invoice" aria-hidden="true"></i> Factura SAT</button>
+           ${factura.estado !== 'anulada' ? `<button class="secondary" type="button" data-invoice="sat" data-id="${factura.id}" title="Reemplazar el archivo de la SAT">Cambiar</button>` : ''}`
+        : (factura.estado !== 'anulada' ? `<button class="${factura.estado === 'pagada' ? 'primary' : 'secondary'}" type="button" data-invoice="sat" data-id="${factura.id}"><i class="fas fa-paperclip" aria-hidden="true"></i> Adjuntar factura SAT</button>` : ''),
     factura.estado !== 'anulada' ? `<button class="secondary" type="button" data-invoice="enviar" data-id="${factura.id}">${factura.estado === 'vencida' ? 'Recordar pago' : (factura.enviadaEn ? 'Reenviar' : 'Enviar')}</button>` : '',
     ['pendiente', 'vencida'].includes(factura.estado) ? `<button class="primary" type="button" data-invoice="pago" data-id="${factura.id}">Registrar pago</button>` : '',
     ['pendiente', 'vencida'].includes(factura.estado) ? `<button class="danger" type="button" data-invoice="anular" data-id="${factura.id}">Anular</button>` : ''
@@ -205,7 +209,9 @@ const voucherBadge = (factura) => {
     return ultimo?.estado === 'rechazado' && factura.estado !== 'pagada' ? '<br><small>Comprobante rechazado</small>' : '';
 };
 
-const invoiceStatus = (factura) => `<span class="status ${factura.estado}">${invoiceLabels[factura.estado]}</span>${voucherBadge(factura)}${
+const satBadge = (factura) => (factura.estado !== 'anulada' && !factura.facturaSat ? '<br><small>Sin factura SAT</small>' : '');
+
+const invoiceStatus = (factura) => `<span class="status ${factura.estado}">${invoiceLabels[factura.estado]}</span>${voucherBadge(factura)}${satBadge(factura)}${
     factura.estado === 'pagada' ? `<br><small>${formatDueDate(factura.pagadaEn)}${factura.referenciaPago ? ` · ${escapeHtml(factura.referenciaPago)}` : ''}</small>`
         : factura.enviadaEn ? `<br><small>Enviada ${formatDateTime(factura.enviadaEn)}</small>` : '<br><small>Sin enviar</small>'}`;
 
@@ -241,6 +247,7 @@ function bindInvoiceButtons(container) {
         button.addEventListener('click', () => {
             const id = button.dataset.id;
             if (button.dataset.invoice === 'pdf') return openInvoicePdf(id, button);
+            if (button.dataset.invoice === 'sat') return attachSatInvoice(id, button);
             if (button.dataset.invoice === 'enviar') return sendInvoice(id, button);
             if (button.dataset.invoice === 'pago') return openPayment(id);
             if (button.dataset.invoice === 'comprobantes') return openVouchers(id);
@@ -333,7 +340,7 @@ async function openInvoicePdf(id, button) {
         if (!response.ok) {
             tab?.close();
             const data = await response.json().catch(() => ({}));
-            showMessage(data.error || 'No se pudo generar el PDF', 'error');
+            showMessage(data.error || 'No se pudo abrir la factura de la SAT', 'error');
             return;
         }
         const url = URL.createObjectURL(await response.blob());
@@ -343,8 +350,47 @@ async function openInvoicePdf(id, button) {
     });
 }
 
+// Factura emitida a mano en la SAT (PDF o foto, hasta 5 MB): se adjunta al cobro y es la que
+// recibe el cliente por correo y descarga en el ERP.
+function attachSatInvoice(id, button) {
+    const factura = facturasPorId.get(String(id));
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/pdf,image/jpeg,image/png,image/webp';
+    input.addEventListener('change', async () => {
+        const archivo = input.files?.[0];
+        if (!archivo) return;
+        if (archivo.size > 5 * 1024 * 1024) {
+            showMessage('El archivo pesa más de 5 MB; descarga el PDF de la SAT otra vez o usa una foto más liviana.', 'error');
+            return;
+        }
+        await withButton(button, async () => {
+            try {
+                const contenido = await new Promise((resolve, reject) => {
+                    const lector = new FileReader();
+                    lector.onload = () => resolve(lector.result);
+                    lector.onerror = () => reject(new Error('No se pudo leer el archivo'));
+                    lector.readAsDataURL(archivo);
+                });
+                const data = await apiRequest(`/facturas/${id}/sat`, {
+                    method: 'PUT',
+                    body: JSON.stringify({ archivo: contenido, nombreArchivo: archivo.name })
+                });
+                showMessage(`${data.message}. ${factura?.enviadaEn ? 'Reenvíala para que el cliente la reciba.' : 'Ya puedes enviarla.'}`);
+                await refreshData();
+            } catch (error) {
+                showMessage(error.message, 'error');
+            }
+        });
+    }, { once: true });
+    input.click();
+}
+
 async function sendInvoice(id, button) {
-    const para = prompt('Enviar la factura a (deja vacío para usar el correo de la empresa):', '');
+    const factura = facturasPorId.get(String(id));
+    if (factura && !factura.facturaSat &&
+        !confirm(`${factura.numero} no tiene adjunta la factura de la SAT. Se enviará solo el cobro (monto, fecha y forma de pago). ¿Enviarlo así?`)) return;
+    const para = prompt('Enviar a (deja vacío para usar el correo de la empresa):', '');
     if (para === null) return;
     await withButton(button, async () => {
         try {

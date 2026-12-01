@@ -1,7 +1,9 @@
 const authPool = require('../db/authConnection');
 const { enviarCorreo } = require('../utils/email');
 const plantillas = require('../utils/plantillasCorreo');
-const { generarFactura, nombrePeriodo, partesFecha } = require('../utils/pdfFactura');
+// El PDF del ERP ya no se usa: se adjunta la factura emitida en la SAT (facturas_plataforma_sat).
+const { nombrePeriodo, partesFecha } = require('../utils/pdfFactura');
+const { leerComprobante } = require('../utils/comprobantes');
 const { maquetacion } = require('../utils/pdfContrato');
 
 // Facturas que BotEngine emite a sus clientes desde el panel de soporte. Numeración propia
@@ -76,7 +78,10 @@ const FACTURA_SELECT = `
                    'nota', c.nota, 'motivoRechazo', c.motivo_rechazo, 'mime', c.mime, 'nombreArchivo', c.nombre_archivo,
                    'subidoPor', c.subido_por_nombre, 'subidoAt', c.created_at, 'revisadoAt', c.revisado_at
                  ) ORDER BY c.created_at DESC), '[]'::json)
-          FROM facturas_plataforma_comprobantes c WHERE c.factura_id = f.id) AS comprobantes
+          FROM facturas_plataforma_comprobantes c WHERE c.factura_id = f.id) AS comprobantes,
+         -- Factura emitida a mano en la SAT (sin el archivo).
+         (SELECT json_build_object('nombre', s.nombre_archivo, 'mime', s.mime, 'bytes', s.bytes, 'subidaAt', s.subida_at)
+          FROM facturas_plataforma_sat s WHERE s.factura_id = f.id) AS factura_sat
   FROM facturas_plataforma f
   JOIN organizations o ON o.id = f.organization_id`;
 
@@ -102,8 +107,32 @@ const mapFactura = (row) => ({
   formaPago: row.empresa_forma_pago || null,
   enlacePago: row.enlace_pago_efectivo || null,
   comprobantes: row.comprobantes || [],
-  comprobantesPorRevisar: (row.comprobantes || []).filter((c) => c.estado === 'pendiente').length
+  comprobantesPorRevisar: (row.comprobantes || []).filter((c) => c.estado === 'pendiente').length,
+  facturaSat: row.factura_sat || null
 });
+
+const EXTENSIONES = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+
+// Nombre con que se descarga y se adjunta: la extensión dice el tipo (Brevo la usa).
+const nombreArchivoSat = (factura, mime) =>
+  `Factura-SAT-${String(factura.numero).replace(/[^\w-]+/g, '_')}.${EXTENSIONES[mime] || 'pdf'}`;
+
+// Archivo de la factura de la SAT, o null si aún no se adjuntó.
+const leerFacturaSat = async (facturaId) => {
+  const { rows } = await authPool.query(
+    'SELECT archivo, mime, nombre_archivo FROM facturas_plataforma_sat WHERE factura_id = $1', [facturaId]
+  );
+  return rows[0] || null;
+};
+
+// Cómo pagar, en el cuerpo del correo (antes iba en el PDF del ERP).
+const formaDePago = (factura) => {
+  const cuenta = (process.env.FACTURA_DATOS_PAGO || '').trim();
+  return [
+    cuenta || 'Transferencia o depósito a la cuenta que te indique tu asesor.',
+    factura.enlace_pago_efectivo ? `Con tarjeta: ${factura.enlace_pago_efectivo}` : ''
+  ].filter(Boolean).join(' ');
+};
 
 /**
  * Inserta una factura con el siguiente correlativo del año. client: conexión con transacción.
@@ -133,14 +162,17 @@ const obtenerFactura = async (id) => {
   return rows[0];
 };
 
-// Genera el PDF y lo envía al correo de la empresa (o al indicado). Marca la factura como enviada.
+// Envía el cobro al correo de la empresa (o al indicado), con la factura de la SAT si ya se
+// adjuntó; si no, solo el cobro con la forma de pago. Marca la factura como enviada.
 const enviarFactura = async (id, para) => {
   const factura = await obtenerFactura(id);
   if (factura.estado === 'anulada') throw httpError(409, 'La factura está anulada; no se puede enviar');
   const destino = String(para || factura.empresa_email || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(destino)) throw httpError(400, 'La empresa no tiene un correo válido; escribe uno');
-  const pdf = await generarFactura(factura);
+  const sat = await leerFacturaSat(factura.id);
   const correo = plantillas.factura({
+    conFacturaSat: Boolean(sat),
+    formaPago: formaDePago(factura),
     nombre: factura.empresa_nombre,
     empresa: factura.empresa_nombre,
     numero: factura.numero,
@@ -155,13 +187,13 @@ const enviarFactura = async (id, para) => {
     asunto: correo.asunto,
     html: correo.html,
     texto: correo.texto,
-    adjuntos: [{ nombre: `${factura.numero}.pdf`, contenido: pdf }]
+    adjuntos: sat ? [{ nombre: nombreArchivoSat(factura, sat.mime), contenido: sat.archivo }] : []
   });
   await authPool.query(
     'UPDATE facturas_plataforma SET enviada_en = NOW(), enviada_a = $1, updated_at = NOW() WHERE id = $2',
     [destino, id]
   );
-  return { destino, recordatorio: factura.vencida === true };
+  return { destino, recordatorio: factura.vencida === true, conFacturaSat: Boolean(sat) };
 };
 
 const listarFacturas = async (req, res) => {
@@ -320,22 +352,74 @@ const generarMensualidades = async (req, res) => {
   }
 };
 
+// La factura de la SAT que se adjuntó (ya no se genera el PDF del ERP).
+const enviarArchivoSat = (res, factura, sat) => {
+  res.set({
+    'Content-Type': sat.mime,
+    'Cache-Control': 'private, no-cache',
+    'Content-Disposition': `inline; filename="${nombreArchivoSat(factura, sat.mime)}"`
+  });
+  res.send(sat.archivo);
+};
+
 const descargarPdf = async (req, res) => {
   try {
     const factura = await obtenerFactura(req.params.id);
-    const pdf = await generarFactura(factura);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="${factura.numero}.pdf"`);
-    res.send(pdf);
+    const sat = await leerFacturaSat(factura.id);
+    if (!sat) throw httpError(404, 'Esta factura aún no tiene adjunta la factura de la SAT');
+    enviarArchivoSat(res, factura, sat);
   } catch (error) {
-    sendError(res, error, 'Error generando el PDF');
+    sendError(res, error, 'Error obteniendo la factura de la SAT');
+  }
+};
+
+/**
+ * PUT /api/platform/facturas/:id/sat { archivo (base64), nombreArchivo }
+ * Adjunta (o reemplaza) la factura emitida a mano en la SAT: PDF o foto, hasta 5 MB.
+ */
+const adjuntarFacturaSat = async (req, res) => {
+  try {
+    const factura = await obtenerFactura(req.params.id);
+    if (factura.estado === 'anulada') throw httpError(409, 'La factura está anulada');
+    let archivo;
+    try {
+      archivo = leerComprobante(req.body.archivo);
+    } catch (error) {
+      throw httpError(400, error.message.replace('del comprobante', 'de la factura').replace('El comprobante', 'La factura'));
+    }
+    const nombre = String(req.body.nombreArchivo || '').trim().slice(0, 150) || null;
+    await authPool.query(
+      `INSERT INTO facturas_plataforma_sat (factura_id, archivo, mime, nombre_archivo, bytes, subida_por)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (factura_id) DO UPDATE
+       SET archivo = EXCLUDED.archivo, mime = EXCLUDED.mime, nombre_archivo = EXCLUDED.nombre_archivo,
+           bytes = EXCLUDED.bytes, subida_por = EXCLUDED.subida_por, subida_at = NOW()`,
+      [factura.id, archivo.buffer, archivo.mime, nombre, archivo.buffer.length, req.platformAdmin.id]
+    );
+    res.json({ success: true, message: `Factura de la SAT adjunta a ${factura.numero}` });
+  } catch (error) {
+    sendError(res, error, 'Error adjuntando la factura de la SAT');
+  }
+};
+
+/** DELETE /api/platform/facturas/:id/sat — por si se adjuntó otra por error. */
+const quitarFacturaSat = async (req, res) => {
+  try {
+    const { rowCount } = await authPool.query('DELETE FROM facturas_plataforma_sat WHERE factura_id = $1', [Number(req.params.id)]);
+    if (!rowCount) throw httpError(404, 'La factura no tiene adjunta la de la SAT');
+    res.json({ success: true, message: 'Factura de la SAT quitada' });
+  } catch (error) {
+    sendError(res, error, 'Error quitando la factura de la SAT');
   }
 };
 
 const reenviarFactura = async (req, res) => {
   try {
-    const { destino, recordatorio } = await enviarFactura(req.params.id, req.body.para);
-    res.json({ success: true, message: `${recordatorio ? 'Recordatorio de pago enviado' : 'Factura enviada'} a ${destino}` });
+    const { destino, recordatorio, conFacturaSat } = await enviarFactura(req.params.id, req.body.para);
+    res.json({
+      success: true,
+      message: `${recordatorio ? 'Recordatorio de pago enviado' : (conFacturaSat ? 'Factura de la SAT enviada' : 'Cobro enviado (sin factura de la SAT)')} a ${destino}`
+    });
   } catch (error) {
     sendError(res, error, 'Error enviando la factura');
   }
@@ -499,6 +583,10 @@ module.exports = {
   crearFactura,
   generarMensualidades,
   descargarPdf,
+  adjuntarFacturaSat,
+  quitarFacturaSat,
+  leerFacturaSat,
+  enviarArchivoSat,
   reenviarFactura,
   registrarPago,
   anularFactura,

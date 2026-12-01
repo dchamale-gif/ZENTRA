@@ -52,6 +52,9 @@ router.get('/facturas', facturas.listarFacturas);
 router.post('/facturas', facturas.crearFactura);
 router.post('/facturas/mensualidades', facturas.generarMensualidades);
 router.get('/facturas/:id/pdf', facturas.descargarPdf);
+// Factura emitida a mano en la SAT: reemplaza al PDF del ERP en el correo y la descarga.
+router.put('/facturas/:id/sat', facturas.adjuntarFacturaSat);
+router.delete('/facturas/:id/sat', facturas.quitarFacturaSat);
 router.post('/facturas/:id/enviar', facturas.reenviarFactura);
 router.post('/facturas/:id/pago', facturas.registrarPago);
 router.post('/facturas/:id/anular', facturas.anularFactura);
