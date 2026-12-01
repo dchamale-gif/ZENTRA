@@ -100,6 +100,7 @@ const IntegracionModule = {
         this.explicarInventario();
         this.field('intPrecios').value = config.preciosDesde || 'erp';
         this.field('intDatos').value = config.datosDesde || 'web';
+        this.field('intPublicar').checked = config.publicarEnWeb === true;
         this.field('intUrlFotos').value = config.urlFotos || '';
         this.state.categoriaTabla = config.categoriaTabla || null;
         this.mostrarCategoriaRel();
@@ -200,6 +201,7 @@ const IntegracionModule = {
             inventarioDesdeWeb: this.field('intInventario').value,
             preciosDesde: this.field('intPrecios').value,
             datosDesde: this.field('intDatos').value,
+            publicarEnWeb: this.field('intPublicar').checked,
             urlFotos: this.field('intUrlFotos').value.trim(),
             categoriaTabla: this.field('intCol-categoria').value.trim() ? this.state.categoriaTabla : null,
             autoMinutos: Number(this.field('intAuto').value),

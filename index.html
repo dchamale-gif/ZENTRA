@@ -859,6 +859,10 @@
                                         <small id="intDatosHint" class="integracion-help">Nombre, descripción, sección, familia, código de barras, unidad y si está activo. Con el ERP, lo que edites en Artículos no se revierte; la web conserva sus propios nombres.</small>
                                     </div>
                                     <div class="form-group">
+                                        <label class="checkbox-line"><input type="checkbox" id="intPublicar" aria-describedby="intPublicarHint"> Crear en la web los artículos nuevos del ERP</label>
+                                        <small id="intPublicarHint" class="integracion-help">Cada artículo que crees en el ERP desde que lo actives se crea en la web con su código, nombre, precio, costo, existencia, categoría y estado. La foto se sube en la web. El usuario de la base necesita permiso para agregar productos.</small>
+                                    </div>
+                                    <div class="form-group">
                                         <label for="intInventario">Existencia y precio de compra desde la web</label>
                                         <select id="intInventario" class="form-input" aria-describedby="intInventarioHint">
                                             <option value="erpManda">El ERP manda: la web muestra la existencia del ERP y sus pedidos se registran como ventas</option>

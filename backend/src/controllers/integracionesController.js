@@ -76,6 +76,8 @@ const normalizeConfig = (body) => {
     // 'web': nombre, descripción, clasificación, código de barras, unidad y estado los trae la web
     // en cada sincronización; 'erp': la web solo los usa al crear el artículo y luego se editan en el ERP.
     datosDesde: body.datosDesde === 'erp' ? 'erp' : 'web',
+    // Los artículos que se creen en el ERP se crean también en la web (sin foto).
+    publicarEnWeb: body.publicarEnWeb === true,
     // Dirección de la web para las fotos guardadas como ruta («/uploads/pez.jpg»).
     urlFotos: text(body.urlFotos, 255).replace(/\/+$/, ''),
     autoMinutos: Math.min(Math.max(Math.round(Number(body.autoMinutos) || 0), 0), MAX_AUTO_MINUTOS)
@@ -171,6 +173,11 @@ const saveConfig = async (req, res) => {
     const existing = await loadIntegracion();
     // La llave de la web no viene en el formulario: se conserva al guardar.
     if (existing?.config?.llaveWeb) config.llaveWeb = existing.config.llaveWeb;
+    // Crear en la web: solo los artículos creados desde que se activó (los anteriores no se tocan).
+    if (config.publicarEnWeb) {
+      config.publicarDesde = existing?.config?.publicarEnWeb && existing.config.publicarDesde
+        ? existing.config.publicarDesde : new Date().toISOString();
+    }
     // Al empezar a conciliar, las bases anteriores ya no valen: la primera vez manda la web.
     if (config.inventarioDesdeWeb === 'dosVias' && (!existing || modoInventario(existing.config) !== 'dosVias')) {
       await pool.query('UPDATE codigos_articulos SET existencia_web_base = NULL WHERE existencia_web_base IS NOT NULL');
@@ -311,7 +318,7 @@ const sincronizarWeb = async (row) => {
   const modo = modoInventario(config);
   const dosVias = modo === 'dosVias' && Boolean(config.columnas.existencia);
   const erpManda = modo === 'erpManda' && Boolean(config.columnas.existencia);
-  const conn = await connect({ ...config, password: passwordFor(row), escritura: dosVias || erpManda });
+  const conn = await connect({ ...config, password: passwordFor(row), escritura: dosVias || erpManda || Boolean(config.publicarEnWeb) });
   try {
     const fotos = new Map();
     const rows = await conn.query(`${selectSinFoto(conn.motor, config)} LIMIT ${MAX_IMPORT_ROWS + 1}`);
@@ -406,6 +413,8 @@ const sincronizarWeb = async (row) => {
       });
     }
 
+    // Los artículos nuevos del ERP se crean en la web antes de enviar existencias.
+    const creadosEnWeb = await crearEnWeb(conn, config, rows);
     const conciliacion = dosVias
       ? await conciliarExistencias(conn, config, rows)
       : erpManda ? await enviarExistencias(conn, config, rows) : null;
@@ -428,6 +437,7 @@ const sincronizarWeb = async (row) => {
       ok: true,
       total: rows.length,
       ...(conciliacion ? { enviadosWeb: conciliacion.enviados, recibidosWeb: conciliacion.recibidos } : {}),
+      ...(creadosEnWeb ? { creadosEnWeb: creadosEnWeb.creados } : {}),
       creados: summary.created,
       actualizados: summary.updated,
       sinCambios: summary.unchanged,
@@ -440,6 +450,7 @@ const sincronizarWeb = async (row) => {
           : `${sinCodigo} productos sin código en la web no se importaron`] : []),
         ...summary.errors.slice(0, 20).map((error) => error.message),
         ...(conciliacion?.errores || []).slice(0, 10),
+        ...(creadosEnWeb?.errores || []).slice(0, 10),
         ...resumirFotosFallidas(fotosFallidas),
         ...(preciosDistintos ? [`${preciosDistintos} artículo${preciosDistintos === 1 ? ' tiene' : 's tienen'} en la web un precio distinto al publicado en el ERP; en Precios elige «Todos», selecciónalos y pulsa «Publicar seleccionados»`] : [])
       ],
@@ -548,7 +559,87 @@ const enviarExistencias = async (conn, config, rows) => {
 // Existencia que se publica en la web: entera y nunca negativa.
 const existenciaWeb = (cantidad) => Math.max(0, Math.floor(Number(cantidad) || 0));
 
+/**
+ * Crea en la web los artículos del ERP que no existen allí (por código). Con publicarEnWeb, los
+ * creados en el ERP desde publicarDesde; con { codigos }, esos (la carga de los que ya faltaban).
+ * Se escriben las columnas mapeadas: código, nombre, descripción, precio, costo, existencia
+ * (entera), activo y categoría (buscada por nombre en la tabla de categorías de la web).
+ * La foto no: la web guarda rutas a archivos de su servidor. Devuelve { creados, errores }.
+ */
+const crearEnWeb = async (conn, config, rowsWeb, { codigos = null } = {}) => {
+  if (!codigos && !(config.publicarEnWeb && config.publicarDesde)) return null;
+  const enWeb = new Set(rowsWeb.map((r) => String(r.codigo ?? '').trim()).filter(Boolean));
+  const { rows: candidatos } = await pool.query(
+    `SELECT codigo, nombre_articulo, descripcion, precio_unitario, precio_costo, cantidad_disponible,
+            activo, categoria, familia
+     FROM codigos_articulos
+     WHERE ${codigos ? 'codigo = ANY($1)' : 'created_at >= $1::timestamptz'}
+     ORDER BY created_at`,
+    [codigos || config.publicarDesde]
+  );
+  const nuevos = candidatos.filter((a) => a.codigo && !enWeb.has(String(a.codigo).trim()));
+  const resultado = { creados: 0, errores: [] };
+  if (!nuevos.length) return resultado;
+
+  const quote = quoteWith(conn.motor);
+  const table = quote(parseIdentifier(config.tabla, 'La tabla'));
+  const col = (campo) => (config.columnas[campo] ? quote(parseIdentifier(config.columnas[campo], campo)) : null);
+
+  // Categoría: con tabla de categorías se busca el id por nombre (familia dentro de su sección,
+  // o la sección sola); sin ella, la columna guarda el nombre.
+  let categoriaDe = (articulo) => articulo.categoria || null;
+  const relacion = config.categoriaTabla;
+  if (config.columnas.categoria && relacion) {
+    const cat = quote(parseIdentifier(relacion.tabla, 'La tabla de categorías'));
+    const id = quote([relacion.id]);
+    const nombre = quote([relacion.nombre]);
+    const padre = relacion.padre ? quote([relacion.padre]) : null;
+    const categorias = await conn.query(
+      `SELECT c.${id} AS id, c.${nombre} AS nombre, ${padre ? `p.${nombre}` : 'NULL'} AS padre
+       FROM ${cat} c ${padre ? `LEFT JOIN ${cat} p ON p.${id} = c.${padre}` : ''}`
+    );
+    const clave = (texto) => String(texto || '').trim().toLowerCase();
+    categoriaDe = (articulo) => {
+      const seccion = clave(articulo.categoria);
+      const familia = clave(articulo.familia);
+      const encontrada = (familia && categorias.find((c) => clave(c.nombre) === familia && clave(c.padre) === seccion))
+        || (seccion && (categorias.find((c) => clave(c.nombre) === seccion && !c.padre)
+          || categorias.find((c) => clave(c.nombre) === seccion)));
+      return encontrada ? encontrada.id : null;
+    };
+  }
+
+  const valores = (a) => ({
+    codigo: a.codigo,
+    nombre: a.nombre_articulo,
+    descripcion: a.descripcion || '',
+    precio: Number(a.precio_unitario) || 0,
+    costo: Number(a.precio_costo) || 0,
+    existencia: existenciaWeb(a.cantidad_disponible),
+    activo: a.activo !== false,
+    categoria: categoriaDe(a)
+  });
+  const campos = ['codigo', 'nombre', 'descripcion', 'precio', 'costo', 'existencia', 'activo', 'categoria']
+    .filter((campo) => col(campo));
+  for (const articulo of nuevos) {
+    const fila = valores(articulo);
+    const usados = campos.filter((campo) => fila[campo] !== null && fila[campo] !== undefined);
+    try {
+      await conn.query(
+        `INSERT INTO ${table} (${usados.map(col).join(', ')})
+         VALUES (${usados.map((_, i) => conn.param(i + 1)).join(', ')})`,
+        usados.map((campo) => fila[campo])
+      );
+      resultado.creados += 1;
+    } catch (error) {
+      resultado.errores.push(`«${articulo.codigo}» no se creó en la web: ${describeConnectionError(error)}`);
+    }
+  }
+  return resultado;
+};
+
 // Tras un movimiento del ERP basta leer código y existencia de la web (sin importar productos ni fotos).
+// Si está activo, también crea en la web los artículos nuevos del ERP.
 const enviarExistenciasSolo = async (row) => {
   const { config } = row;
   const conn = await connect({ ...config, password: passwordFor(row), escritura: true });
@@ -560,7 +651,9 @@ const enviarExistenciasSolo = async (row) => {
               ${quote(parseIdentifier(config.columnas.existencia, 'existencia'))} AS ${quote(['existencia'])}
        FROM ${table} LIMIT ${MAX_IMPORT_ROWS + 1}`
     );
-    return await enviarExistencias(conn, config, rows);
+    const creados = await crearEnWeb(conn, config, rows);
+    const resultado = await enviarExistencias(conn, config, rows);
+    return { ...resultado, creadosEnWeb: creados?.creados || 0, errores: [...resultado.errores, ...(creados?.errores || [])] };
   } finally {
     conn.close();
   }
@@ -643,8 +736,11 @@ const sincronizarEnSegundoPlano = (organizationId) => runWithTenant(organization
     }
     const row = await loadIntegracion();
     const modo = row?.activa ? modoInventario(row.config) : null;
-    if (!ESCRIBE_EXISTENCIA.has(modo) || !row.config.columnas?.existencia) return;
-    await iniciarSincronizacion(organizationId, row, modo === 'erpManda' ? enviarExistenciasSolo : sincronizarWeb);
+    const escribeExistencia = ESCRIBE_EXISTENCIA.has(modo) && Boolean(row.config.columnas?.existencia);
+    // Con «crear en la web», un artículo nuevo del ERP también dispara la sincronización.
+    if (!escribeExistencia && !(modo && row.config.publicarEnWeb)) return;
+    await iniciarSincronizacion(organizationId, row,
+      modo === 'erpManda' && escribeExistencia ? enviarExistenciasSolo : sincronizarWeb);
   } catch (error) {
     // El resultado (con el error) queda en Configuración; quien vendió no debe ver el fallo.
   }
@@ -983,5 +1079,7 @@ const anularPedidoWeb = async (req, res) => {
 
 module.exports = {
   getConfig, saveConfig, deleteConfig, probar, sincronizar, sincronizarTrasMovimiento, publicarPreciosWeb, precioWebDesdeErp,
-  generarLlave, revocarLlave, autenticarWeb, registrarPedidoWeb, anularPedidoWeb
+  generarLlave, revocarLlave, autenticarWeb, registrarPedidoWeb, anularPedidoWeb,
+  // Para cargas puntuales desde soporte (artículos que ya faltaban en la web).
+  crearEnWeb, loadIntegracion, passwordFor
 };
