@@ -10,6 +10,8 @@ router.use(authMiddleware);
 router.get('/config', habilitada, rolePermissionMiddleware(['admin_config']), felController.getConfig);
 router.put('/config', habilitada, rolePermissionMiddleware(['admin_config']), felController.saveConfig);
 router.get('/estado', rolePermissionMiddleware(['ventas_view', 'pos_view']), felController.getEstado);
+// Nombre registrado en la SAT para el NIT que se escribe al facturar.
+router.get('/nit/:nit', habilitada, rolePermissionMiddleware(['ventas_view', 'pos_view']), felController.consultarNit);
 router.post('/ventas/:ventaId/factura', habilitada, rolePermissionMiddleware(['ventas_create']), felController.emitir);
 router.post('/documentos/:id/anular', habilitada, rolePermissionMiddleware(['ventas_delete']), felController.anular);
 router.get('/documentos/:id/xml', rolePermissionMiddleware(['ventas_view']), felController.getXml);

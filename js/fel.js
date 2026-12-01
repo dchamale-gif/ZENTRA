@@ -302,6 +302,9 @@ const FelModule = {
         document.getElementById('felModal').style.display = 'flex';
         document.body.style.overflow = 'hidden';
         (document.getElementById('felReceptorId') || document.getElementById('felExternaNumero'))?.focus();
+        // NIT que se dio al cobrar pero sin nombre: se busca en la SAT.
+        const nitPrevio = document.getElementById('felReceptorId');
+        if (nitPrevio?.value && !document.getElementById('felReceptorNombre')?.value) ConsultaNit.consultar(nitPrevio);
     },
 
     closeModal() {
@@ -473,6 +476,90 @@ const FelModule = {
     }
 };
 
+// ---------- Nombre por NIT ----------
+// Al escribir un NIT válido se pide a la SAT (por el certificador) el nombre registrado y se
+// llena el campo Nombre, salvo que la persona ya haya escrito otro. Si falla, se escribe a mano.
+const ConsultaNit = {
+    pendiente: new WeakMap(),
+
+    partes(idInput) {
+        const grupo = idInput.closest('.form-group');
+        return {
+            nombre: idInput.closest('.fel-receptor')?.querySelector('input[id$="ReceptorNombre"]'),
+            aviso: grupo?.querySelector('small')
+        };
+    },
+
+    avisar(aviso, texto, tipo = '') {
+        if (!aviso) return;
+        aviso.dataset.original ??= aviso.textContent;
+        aviso.textContent = texto || aviso.dataset.original;
+        aviso.classList.toggle('fel-nit-ok', tipo === 'ok');
+        aviso.classList.toggle('fel-nit-error', tipo === 'error');
+    },
+
+    async consultar(idInput) {
+        const { nombre, aviso } = this.partes(idInput);
+        const nit = idInput.value.toUpperCase().replace(/[\s-]/g, '');
+        // Un CUI (13 dígitos que no son NIT) no se consulta.
+        if (!nombre || !FelModule.activa() || !nit || nit === 'CF' || !FelModule.nitValido(nit)) {
+            this.avisar(aviso, '');
+            return;
+        }
+        // La pausa al escribir y el «change» al salir del campo no consultan dos veces.
+        if (idInput.dataset.consultado === nit && nombre.value.trim()) return;
+        idInput.dataset.consultado = nit;
+        const turno = {};
+        this.pendiente.set(idInput, turno);
+        this.avisar(aviso, 'Buscando el nombre en la SAT…');
+        try {
+            const response = await fetch(`${authManager.apiBaseUrl}/api/fel/nit/${encodeURIComponent(nit)}`);
+            const data = await response.json().catch(() => ({}));
+            if (this.pendiente.get(idInput) !== turno) return;
+            if (!response.ok) throw new Error(data.error || 'No se encontró el NIT');
+            // Solo se reemplaza un nombre vacío o uno que puso la consulta anterior.
+            if (!nombre.value.trim() || nombre.dataset.autollenado === '1') {
+                nombre.value = data.nombre;
+                nombre.dataset.autollenado = '1';
+            }
+            this.avisar(aviso, `Nombre según la SAT: ${data.nombre}`, 'ok');
+        } catch (error) {
+            if (this.pendiente.get(idInput) !== turno) return;
+            idInput.dataset.consultado = '';
+            this.avisar(aviso, `${error.message.replace(/\.$/, '')}. Escribe el nombre a mano.`, 'error');
+        }
+    },
+
+    // Formulario nuevo (otro cobro): sin la consulta ni el aviso anteriores.
+    limpiar(idInput) {
+        if (!idInput) return;
+        idInput.dataset.consultado = '';
+        this.pendiente.delete(idInput);
+        const { nombre, aviso } = this.partes(idInput);
+        if (nombre) delete nombre.dataset.autollenado;
+        this.avisar(aviso, '');
+    },
+
+    esCampo(target) {
+        return target instanceof HTMLInputElement && /ReceptorId$/.test(target.id) && target.closest('.fel-receptor');
+    }
+};
+
+document.addEventListener('input', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLInputElement && /ReceptorNombre$/.test(target.id)) {
+        delete target.dataset.autollenado;
+        return;
+    }
+    if (!ConsultaNit.esCampo(target)) return;
+    // Mientras se escribe: espera una pausa corta y consulta cuando el NIT ya es válido.
+    clearTimeout(target._consultaNit);
+    target._consultaNit = setTimeout(() => ConsultaNit.consultar(target), 450);
+});
+document.addEventListener('change', (event) => {
+    if (ConsultaNit.esCampo(event.target)) ConsultaNit.consultar(event.target);
+});
+
 // Botón «CF» junto a los campos de NIT.
 document.addEventListener('click', (event) => {
     const button = event.target.closest('[data-fel-cf]');
@@ -480,6 +567,11 @@ document.addEventListener('click', (event) => {
     const input = document.getElementById(button.dataset.felCf);
     input.value = 'CF';
     const nombre = input.closest('.fel-receptor')?.querySelector('input:not([id$="Id"])');
-    if (nombre) nombre.value = '';
+    if (nombre) {
+        nombre.value = '';
+        delete nombre.dataset.autollenado;
+    }
+    input.dataset.consultado = '';
+    ConsultaNit.avisar(ConsultaNit.partes(input).aviso, '');
     input.focus();
 });

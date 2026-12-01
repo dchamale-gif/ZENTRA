@@ -112,4 +112,45 @@ const pdf = async ({ uuid }) => {
   return contenido;
 };
 
-module.exports = { certificar, anular, pdf, URL_TRANSACCION, URL_PDF };
+// ---------- Consulta de NIT ----------
+// Devuelve la razón social registrada en la SAT. Usa el usuario y la llave API (con la llave de
+// firma responde «Credenciales no registradas»). Se puede cambiar con INFILE_URL_NIT.
+const URL_NIT = process.env.INFILE_URL_NIT || 'https://consultareceptores.feel.com.gt/rest/action';
+
+// Las personas vienen como «APELLIDO1,APELLIDO2,DE CASADA,NOMBRE1,NOMBRE2»: se arma
+// «NOMBRE1 NOMBRE2 APELLIDO1 APELLIDO2 DE CASADA». Las empresas vienen tal cual.
+const nombreLegible = (texto) => {
+  const limpio = String(texto || '').trim();
+  const partes = limpio.split(',');
+  if (partes.length !== 5) return limpio.replace(/\s+/g, ' ');
+  const [apellido1, apellido2, casada, ...nombres] = partes.map((parte) => parte.trim());
+  return [...nombres, apellido1, apellido2, casada ? `DE ${casada}` : '']
+    .filter(Boolean).join(' ').replace(/\s+/g, ' ');
+};
+
+const consultarNit = async ({ nit, credenciales = {} }) => {
+  if (!String(credenciales.usuarioApi || '').trim() || !String(credenciales.llaveApi || '').trim()) {
+    throw fallo(400, 'Faltan el usuario y la llave API de INFILE en Configuración → Facturación');
+  }
+  let respuesta;
+  try {
+    respuesta = await fetch(URL_NIT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ emisor_codigo: credenciales.usuarioApi, emisor_clave: credenciales.llaveApi, nit_consulta: nit }),
+      signal: AbortSignal.timeout(10000)
+    });
+  } catch {
+    throw fallo(502, 'INFILE no respondió la consulta del NIT; escribe el nombre a mano');
+  }
+  const datos = await respuesta.json().catch(() => null);
+  if (!respuesta.ok || !datos) throw fallo(502, 'INFILE no respondió la consulta del NIT; escribe el nombre a mano');
+  const nombre = nombreLegible(datos.nombre);
+  if (!nombre) {
+    // «NIT no válido», «Credenciales no registradas»…
+    throw fallo(404, datos.mensaje ? `INFILE: ${datos.mensaje}` : 'La SAT no tiene un nombre para ese NIT');
+  }
+  return { nit: String(datos.nit || nit), nombre };
+};
+
+module.exports = { certificar, anular, pdf, consultarNit, nombreLegible, URL_TRANSACCION, URL_PDF, URL_NIT };

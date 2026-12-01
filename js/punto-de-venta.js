@@ -750,6 +750,7 @@ const PosModule = {
         const cuenta = this.state.cuenta;
         if (!cuenta || !cuenta.items.length) return;
         document.getElementById('posChargeForm').reset();
+        if (typeof ConsultaNit !== 'undefined') ConsultaNit.limpiar(document.getElementById('posReceptorId'));
         document.getElementById('posChargeTitle').textContent = `Cobrar «${cuenta.nombre}»`;
         // Descuento al total: solo con el módulo Descuentos.
         document.getElementById('posDescuentoGroup').hidden = !Descuento.puede();

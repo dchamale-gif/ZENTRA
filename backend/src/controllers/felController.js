@@ -3,7 +3,7 @@ const { getTenantId } = require('../db/tenantContext');
 const { generateId } = require('../utils/helpers');
 const { encrypt, decrypt } = require('../utils/secretBox');
 const { generarFactura, generarAnulacion, FRASES_POR_DEFECTO, unidadSat } = require('../utils/fel/dte');
-const { nitValido, normalizarReceptor, revisarLimiteCf } = require('../utils/fel/identificacion');
+const { nitValido, normalizarId, normalizarReceptor, revisarLimiteCf } = require('../utils/fel/identificacion');
 const { CATALOGO, obtenerConector, pdfDelCertificador } = require('../utils/fel/certificadores');
 const { leerFactura } = require('../utils/fel/lectura');
 
@@ -452,6 +452,36 @@ const getImpresion = async (req, res) => {
   }
 };
 
+// ---------- Consulta del nombre por NIT ----------
+// Al escribir el NIT para facturar se llena el nombre registrado en la SAT (por ahora con INFILE).
+// Se guarda unas horas por empresa para no consultar el mismo NIT en cada venta.
+const CONSULTAS_NIT = new Map();
+const CONSULTA_NIT_MS = 12 * 60 * 60 * 1000;
+
+const consultarNit = async (req, res) => {
+  try {
+    const nit = normalizarId(req.params.nit);
+    if (!nit || nit === 'CF' || !nitValido(nit)) throw httpError(400, 'El NIT no es válido: revisa el último dígito');
+    const row = await loadConfig();
+    if (!row?.activa) throw httpError(409, 'La facturación electrónica no está activa');
+    const conector = obtenerConector(row.config.certificador);
+    if (typeof conector.consultarNit !== 'function') {
+      throw httpError(501, 'Tu certificador no tiene consulta de NIT; escribe el nombre a mano');
+    }
+    const clave = `${getTenantId()}|${nit}`;
+    const guardada = CONSULTAS_NIT.get(clave);
+    if (guardada && Date.now() - guardada.en < CONSULTA_NIT_MS) {
+      return res.status(200).json({ success: true, ...guardada.datos });
+    }
+    const datos = await conector.consultarNit({ nit, credenciales: credencialesDe(row) });
+    if (CONSULTAS_NIT.size > 5000) CONSULTAS_NIT.clear();
+    CONSULTAS_NIT.set(clave, { en: Date.now(), datos });
+    res.status(200).json({ success: true, ...datos });
+  } catch (error) {
+    sendError(res, error, 'Error consultando el NIT');
+  }
+};
+
 // Formato con que la empresa imprime sus facturas: 'ticket' o 'certificador'.
 const formatoFactura = async (felHabilitada) =>
   (felHabilitada ? (await loadConfig())?.config?.impresion?.formatoFactura || 'certificador' : null);
@@ -461,6 +491,6 @@ const datosEmisor = async (felHabilitada) =>
   (felHabilitada ? estadoPublico(await loadConfig()).emisor : null);
 
 module.exports = {
-  getConfig, saveConfig, getEstado, emitir, anular, getXml, getPdf, getImpresion, formatoFactura, prepararFactura, emitirFactura, requireHabilitada,
+  getConfig, saveConfig, getEstado, emitir, anular, getXml, getPdf, getImpresion, consultarNit, formatoFactura, prepararFactura, emitirFactura, requireHabilitada,
   facturacionActiva, datosEmisor
 };
