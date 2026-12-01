@@ -148,7 +148,7 @@ const FelModule = {
         const textoFrases = value('felFrases');
         const partes = textoFrases ? textoFrases.split(/[,;]/).map((parte) => parte.trim()).filter(Boolean) : [];
         if (partes.some((parte) => !/^\d{1,2}\s*-\s*\d{1,2}$/.test(parte))) {
-            this.showConfigError('Escribe las frases como tipo-escenario separadas por coma, por ejemplo 1-1, 9-22.');
+            this.showConfigError('Escribe las frases como tipo-escenario separadas por coma, por ejemplo 1-1, 2-1.');
             document.getElementById('felFrases').focus();
             return;
         }

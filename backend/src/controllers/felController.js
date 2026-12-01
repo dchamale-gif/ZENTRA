@@ -122,6 +122,9 @@ const normalizeConfig = (body) => {
       && Number.isInteger(f.escenario) && f.escenario >= 1 && f.escenario <= 99)) {
     throw httpError(400, 'Las frases deben indicar tipo (1-12) y escenario (1-99)');
   }
+  if (e.frases?.some((f) => f.tipo === 9 && f.escenario === 22)) {
+    throw httpError(400, 'La frase 9-22 es solo para notas de crédito; quítala de las frases de la factura');
+  }
   if (!e.frases?.length) e.frases = null;
   return config;
 };
@@ -223,7 +226,12 @@ const emitirFactura = async (ventaId, receptorInput, userId, felHabilitada) => {
   const { row, receptor } = await prepararFactura(receptorInput, felHabilitada);
   const { config } = row;
 
-  const venta = await pool.query('SELECT id, total, estado, observaciones FROM ventas WHERE id = $1', [ventaId]);
+  // La dirección del cliente (si la venta tiene uno) va en el XML; si no, «Ciudad».
+  const venta = await pool.query(
+    `SELECT v.id, v.total, v.estado, v.observaciones, c.direccion AS cliente_direccion
+     FROM ventas v LEFT JOIN clientes c ON c.id = v.cliente_id WHERE v.id = $1`,
+    [ventaId]
+  );
   if (!venta.rows[0]) throw httpError(404, 'Venta no encontrada');
   revisarLimiteCf(receptor, venta.rows[0].total);
   const lineas = await pool.query(
@@ -243,7 +251,8 @@ const emitirFactura = async (ventaId, receptorInput, userId, felHabilitada) => {
   const notas = /^Punto de venta · /.test(venta.rows[0].observaciones || '') ? null : venta.rows[0].observaciones;
   const { xml, tipo, granTotal } = generarFactura({
     emisor: { ...config.emisor },
-    receptor,
+    // DireccionReceptor: la del cliente o «Ciudad» (municipio y departamento Guatemala, GT).
+    receptor: { ...receptor, direccion: { direccion: String(venta.rows[0].cliente_direccion || '').trim().slice(0, 200) || 'Ciudad' } },
     notas,
     fechaEmision,
     items: lineas.rows.map((linea) => ({

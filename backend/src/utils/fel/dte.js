@@ -91,6 +91,9 @@ const calcularLineas = (items, afiliacion) => items.map((item, index) => {
   return linea;
 });
 
+// Frases que no van en facturas: 9-22 es solo para notas de crédito (INFILE, 2026-12).
+const FRASES_SOLO_NOTA_CREDITO = new Set(['9-22']);
+
 const generarFactura = ({ emisor, receptor, items, notas = null, fechaEmision = new Date(), moneda = 'GTQ' }) => {
   const afiliacion = emisor.afiliacionIVA;
   const tipo = TIPO_DTE[afiliacion];
@@ -100,7 +103,8 @@ const generarFactura = ({ emisor, receptor, items, notas = null, fechaEmision = 
   const lineas = calcularLineas(items, afiliacion);
   const granTotal = round(lineas.reduce((sum, linea) => sum + linea.total, 0), 2);
   const totalIva = round(lineas.reduce((sum, linea) => sum + (linea.montoImpuesto || 0), 0), 6);
-  const frases = emisor.frases?.length ? emisor.frases : FRASES_POR_DEFECTO[afiliacion];
+  const configuradas = (emisor.frases || []).filter((frase) => !FRASES_SOLO_NOTA_CREDITO.has(`${frase.tipo}-${frase.escenario}`));
+  const frases = configuradas.length ? configuradas : FRASES_POR_DEFECTO[afiliacion];
 
   const itemsXml = lineas.map((linea) => `
         <dte:Item${attrs({ BienOServicio: linea.bienOServicio, NumeroLinea: linea.numero })}>
@@ -141,7 +145,8 @@ const generarFactura = ({ emisor, receptor, items, notas = null, fechaEmision = 
           TipoEspecial: receptor.tipo,
           NombreReceptor: receptor.nombre,
           CorreoReceptor: receptor.correo
-        })}/>
+        })}>${direccionXml('DireccionReceptor', receptor.direccion)}
+        </dte:Receptor>
         <dte:Frases>${frases.map((frase) => `
           <dte:Frase${attrs({ TipoFrase: frase.tipo, CodigoEscenario: frase.escenario, NumeroResolucion: frase.resolucion, FechaResolucion: frase.fechaResolucion })}/>`).join('')}
         </dte:Frases>
