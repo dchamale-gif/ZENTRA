@@ -386,6 +386,7 @@ function navigateToPage(pageId, { fromHistory = false } = {}) {
         ClasificacionesConfig.load();
         if (typeof IntegracionModule !== 'undefined') IntegracionModule.load();
         if (typeof FelModule !== 'undefined') FelModule.loadConfig();
+        if (typeof ComprobanteModule !== 'undefined') ComprobanteModule.cargarLogoConfig();
         if (typeof SuscripcionModule !== 'undefined' && SuscripcionModule.puedeVer()) SuscripcionModule.load();
     }
     if (pageId === 'transactions') {

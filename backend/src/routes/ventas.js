@@ -11,6 +11,7 @@ router.use(authMiddleware);
 router.get('/', rolePermissionMiddleware(['ventas_view']), ventasController.getVentas);
 // Encabezado de los comprobantes: lo usan Ventas y el punto de venta.
 router.get('/empresa', rolePermissionMiddleware(['ventas_view', 'pos_view']), comprobantesController.getEmpresa);
+router.put('/empresa/logo', rolePermissionMiddleware(['admin_config']), comprobantesController.saveLogo);
 router.get('/receptores', rolePermissionMiddleware(['ventas_view']), ventasController.getReceptores);
 router.post('/receptores', rolePermissionMiddleware(['ventas_create']), clientesController.createCliente);
 router.post('/', sincronizarTrasMovimiento, rolePermissionMiddleware(['ventas_create']), ventasController.createVenta);

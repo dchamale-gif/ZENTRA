@@ -71,7 +71,8 @@ const run = async () => {
       'subdominios.sql',
       'fel-pdf.sql',
       'cantidades-fraccion.sql',
-      'integracion-erp-manda.sql'
+      'integracion-erp-manda.sql',
+      'logo-comprobantes.sql'
     ];
     for (const file of featureMigrations) {
       console.log(`Aplicando ${file}...`);

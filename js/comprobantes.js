@@ -34,6 +34,105 @@ const ComprobanteModule = {
         return this.state.cargandoEmpresa;
     },
 
+    // Al cambiar el logo o los datos en Configuración: el próximo comprobante los vuelve a pedir.
+    olvidarEmpresa() {
+        this.state.empresa = null;
+    },
+
+    // ---------- Logo (Configuración → Comprobantes impresos) ----------
+
+    async cargarLogoConfig() {
+        if (typeof AccessControl === 'undefined' || !AccessControl.isAdmin()) return;
+        if (!this.state.logoConfigListo) {
+            this.state.logoConfigListo = true;
+            document.getElementById('compLogoInput')?.addEventListener('change', (event) => this.elegirLogo(event.target));
+            document.getElementById('compLogoQuitar')?.addEventListener('click', () => this.guardarLogo(null));
+        }
+        this.olvidarEmpresa();
+        const empresa = await this.cargarEmpresa();
+        this.renderLogoConfig(empresa.logo || null);
+    },
+
+    renderLogoConfig(src) {
+        const vista = document.getElementById('compLogoVista');
+        if (!vista) return;
+        vista.hidden = !src;
+        if (src) vista.src = src;
+        else vista.removeAttribute('src');
+        document.getElementById('compLogoQuitar').hidden = !src;
+        document.getElementById('compLogoBoton').textContent = src ? 'Cambiar logo' : 'Elegir logo';
+    },
+
+    mostrarErrorLogo(mensaje) {
+        const error = document.getElementById('compLogoError');
+        error.textContent = mensaje;
+        error.hidden = !mensaje;
+    },
+
+    async elegirLogo(input) {
+        const archivo = input.files?.[0];
+        input.value = '';
+        if (!archivo) return;
+        let logo;
+        try {
+            logo = await this.achicarLogo(archivo);
+        } catch {
+            this.mostrarErrorLogo('No se pudo leer la imagen. Usa un logo en PNG o JPG.');
+            return;
+        }
+        await this.guardarLogo(logo);
+    },
+
+    async guardarLogo(logo) {
+        this.mostrarErrorLogo('');
+        try {
+            const response = await fetch(`${authManager.apiBaseUrl}/api/ventas/empresa/logo`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ logo })
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || 'No se pudo guardar el logo.');
+            this.olvidarEmpresa();
+            this.state.felDatos?.clear();
+            this.renderLogoConfig(data.logo);
+            showNotification(logo ? 'Logo guardado: ya sale en los comprobantes.' : 'Logo quitado de los comprobantes.', 'success');
+        } catch (error) {
+            this.mostrarErrorLogo(error.message);
+        }
+    },
+
+    // 384 × 240 puntos como máximo (la mitad del ancho útil de una térmica de 80 mm a 203 ppp),
+    // sobre fondo blanco para que las transparencias no salgan negras en la térmica.
+    achicarLogo(archivo) {
+        return new Promise((resolve, reject) => {
+            const url = URL.createObjectURL(archivo);
+            const imagen = new Image();
+            imagen.onload = () => {
+                URL.revokeObjectURL(url);
+                const escala = Math.min(1, 384 / imagen.width, 240 / imagen.height);
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(imagen.width * escala));
+                canvas.height = Math.max(1, Math.round(imagen.height * escala));
+                const contexto = canvas.getContext('2d');
+                contexto.fillStyle = '#fff';
+                contexto.fillRect(0, 0, canvas.width, canvas.height);
+                contexto.drawImage(imagen, 0, 0, canvas.width, canvas.height);
+                resolve(canvas.toDataURL('image/png'));
+            };
+            imagen.onerror = () => {
+                URL.revokeObjectURL(url);
+                reject(new Error('Imagen no válida'));
+            };
+            imagen.src = url;
+        });
+    },
+
+    // Logo arriba y centrado, en todos los formatos.
+    logoHtml(src) {
+        return src ? `<img class="cpb-logo" src="${this.escape(src)}" alt="">` : '';
+    },
+
     empresaMinima() {
         return { nombre: authManager.getUser()?.organization?.name || '' };
     },
@@ -273,6 +372,7 @@ const ComprobanteModule = {
             .cpb { width: 100%; font: 10.5pt/1.4 Arial, Helvetica, sans-serif; color: #111; }
             .cpb h1 { margin: 0 0 4px; font-size: 17pt; font-weight: bold; line-height: 1.2; }
             .cpb p { margin: 0; }
+            .cpb .cpb-logo { display: block; max-width: 70mm; max-height: 30mm; margin: 0 auto 10px; }
             .cpb .cpb-encabezado { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
                 padding-bottom: 10px; border-bottom: 2px solid #111; }
             .cpb .cpb-empresa { min-width: 0; }
@@ -310,7 +410,7 @@ const ComprobanteModule = {
     cuerpo(c, formato, empresa, { pdf = false } = {}) {
         if (this.esHoja(formato)) return this.cuerpoHoja(c, formato, empresa);
         // Factura electrónica en ticket: sale de los datos certificados (ver prepararFel).
-        return c.felDatos ? this.cuerpoTicketFel(c, formato, pdf) : this.cuerpoTicket(c, formato, empresa, pdf);
+        return c.felDatos ? this.cuerpoTicketFel(c, formato, pdf, empresa) : this.cuerpoTicket(c, formato, empresa, pdf);
     },
 
     // ---------- Ticket de factura electrónica ----------
@@ -381,7 +481,7 @@ const ComprobanteModule = {
         return texto.charAt(0).toUpperCase() + texto.slice(1);
     },
 
-    cuerpoTicketFel(c, formato, pdf) {
+    cuerpoTicketFel(c, formato, pdf, empresa = {}) {
         const e = (value) => this.escape(value);
         const f = c.felDatos;
         const fila = (label, value, cls = '') => `<div class="cpb-fila ${cls}"><span>${label}</span><span>${value}</span></div>`;
@@ -394,7 +494,7 @@ const ComprobanteModule = {
         const etiquetaId = f.receptor.tipoEspecial === 'CUI' ? 'CUI' : 'NIT';
         const subtotal = Math.round((f.totales.precio - f.totales.descuento) * 100) / 100;
         return `<div class="cpb cpb-${e(formato)} cpb-fel${pdf ? ' cpb-pdf' : ''}">
-            ${f.logo ? `<img class="cpb-logo" src="${e(f.logo)}" alt="">` : ''}
+            ${this.logoHtml(empresa.logo || f.logo)}
             <h1>${e(f.emisor.nombreComercial || f.emisor.nombre || '')}</h1>
             ${direccion ? `<p>${e(direccion)}</p>` : ''}
             ${f.emisor.nombre && f.emisor.nombre !== f.emisor.nombreComercial ? `<p>${e(f.emisor.nombre)}</p>` : ''}
@@ -465,6 +565,7 @@ const ComprobanteModule = {
         const cliente = c.cliente && !c.cliente.consumidorFinal ? c.cliente : null;
         const cambio = this.cambio(c);
         return `<div class="cpb cpb-${e(formato)}${pdf ? ' cpb-pdf' : ''}">
+            ${this.logoHtml(empresa.logo)}
             ${empresa.nombre ? `<h1>${e(empresa.nombre)}</h1>` : ''}
             ${empresa.razonSocial ? `<p>${e(empresa.razonSocial)}</p>` : ''}
             ${empresa.nit ? `<p>NIT: ${e(empresa.nit)}</p>` : ''}
@@ -517,6 +618,7 @@ const ComprobanteModule = {
         const contacto = [empresa.telefono && `Tel. ${empresa.telefono}`, empresa.email].filter(Boolean).join(' · ');
 
         return `<div class="cpb cpb-hoja">
+            ${this.logoHtml(empresa.logo)}
             <div class="cpb-encabezado">
                 <div class="cpb-empresa">
                     ${empresa.nombre ? `<h1>${e(empresa.nombre)}</h1>` : ''}
