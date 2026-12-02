@@ -159,11 +159,11 @@ const generarFactura = ({ emisor, receptor, items, notas = null, fechaEmision = 
           <dte:GranTotal>${num(granTotal, 6)}</dte:GranTotal>
         </dte:Totales>
       </dte:DatosEmision>
-    </dte:DTE>
-  </dte:SAT>${notas ? `
-  <dte:Adenda>
-    <Observaciones>${escapeXml(notas)}</Observaciones>
-  </dte:Adenda>` : ''}
+    </dte:DTE>${notas ? `
+    <dte:Adenda>
+      <Observaciones>${escapeXml(notas)}</Observaciones>
+    </dte:Adenda>` : ''}
+  </dte:SAT>
 </dte:GTDocumento>
 `;
   return { xml, tipo, granTotal, totalIva: round(totalIva, 2) };
