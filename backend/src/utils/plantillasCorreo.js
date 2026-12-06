@@ -96,4 +96,29 @@ const factura = ({ nombre, empresa, numero, concepto, total, vence, vencida, con
     : `Te enviamos el cobro ${numero} de ${empresa}.`}${conFacturaSat ? ' Adjuntamos la factura electrónica emitida en la SAT.' : ''}\n\nConcepto: ${concepto}\nTotal: ${total}\n${vencida ? 'Venció' : 'Vence'}: ${vence}\n${formaPago ? `\nForma de pago: ${formaPago}\n` : ''}\nCuando pagues, responde a este correo con el comprobante indicando el número ${numero}, o súbelo en el ERP en Configuración → Pago de tu suscripción.`
 });
 
-module.exports = { verificacion, credenciales, documentosContrato, factura };
+// Agradecimiento cuando soporte registra el pago (o acepta el comprobante) de un cobro.
+// conFacturaSat: va adjunta la factura emitida en la SAT.
+const pagoRecibido = ({ nombre, empresa, numero, concepto, total, fechaPago, metodo, referencia, conFacturaSat = false }) => {
+  const filas = [
+    ['Cobro', numero],
+    ['Concepto', concepto],
+    ['Total pagado', total],
+    ['Fecha de pago', fechaPago],
+    ['Forma de pago', metodo],
+    ['Referencia', referencia]
+  ].filter(([, valor]) => valor);
+  return {
+    asunto: `Gracias por tu pago · cobro ${numero} de BotEngine ERP`,
+    html: marco('¡Gracias por tu pago!', `
+    <p>Hola ${escapeHtml(nombre)}:</p>
+    <p>Recibimos el pago del cobro <strong>${escapeHtml(numero)}</strong> de <strong>${escapeHtml(empresa)}</strong>. Gracias por confiar en BotEngine ERP.${conFacturaSat ? ' Adjuntamos la factura electrónica emitida en la SAT.' : ''}</p>
+    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:16px 0;border:1px solid #e5e9f0;border-radius:8px;width:100%">
+      ${filas.map(([etiqueta, valor], index) => `<tr><td style="padding:10px 14px;color:#64748b;width:120px${index ? ';border-top:1px solid #e5e9f0' : ''}">${escapeHtml(etiqueta)}</td><td style="padding:10px 14px${index ? ';border-top:1px solid #e5e9f0' : ''}">${etiqueta === 'Total pagado' ? `<strong>${escapeHtml(valor)}</strong>` : escapeHtml(valor)}</td></tr>`).join('')}
+    </table>
+    <p>El cobro quedó registrado como pagado; también lo ves en el ERP en Configuración → Pago de tu suscripción.</p>
+    <p style="font-size:13px;color:#64748b">Si tienes alguna duda sobre este pago, responde a este correo.</p>`),
+    texto: `Hola ${nombre}:\n\nRecibimos el pago del cobro ${numero} de ${empresa}. Gracias por confiar en BotEngine ERP.${conFacturaSat ? ' Adjuntamos la factura electrónica emitida en la SAT.' : ''}\n\n${filas.map(([etiqueta, valor]) => `${etiqueta}: ${valor}`).join('\n')}\n\nEl cobro quedó registrado como pagado; también lo ves en el ERP en Configuración → Pago de tu suscripción.\n\nSi tienes alguna duda sobre este pago, responde a este correo.`
+  };
+};
+
+module.exports = { verificacion, credenciales, documentosContrato, factura, pagoRecibido };

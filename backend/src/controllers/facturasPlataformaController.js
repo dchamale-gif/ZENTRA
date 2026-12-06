@@ -196,6 +196,51 @@ const enviarFactura = async (id, para) => {
   return { destino, recordatorio: factura.vencida === true, conFacturaSat: Boolean(sat) };
 };
 
+const NOMBRES_METODO = {
+  transferencia: 'Transferencia', deposito: 'Depósito', efectivo: 'Efectivo',
+  tarjeta: 'Tarjeta', cheque: 'Cheque', otro: 'Otro'
+};
+
+// Correo de agradecimiento al registrar el pago, al mismo correo al que se envió el cobro.
+// Se llama ya guardado el pago: si el correo falla, el pago queda registrado y se avisa a soporte.
+const agradecerPago = async (id) => {
+  try {
+    const factura = await obtenerFactura(id);
+    const destino = String(factura.enviada_a || factura.empresa_email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(destino)) {
+      return { enviado: false, error: 'la empresa no tiene un correo válido' };
+    }
+    const sat = await leerFacturaSat(factura.id);
+    const correo = plantillas.pagoRecibido({
+      nombre: factura.empresa_nombre,
+      empresa: factura.empresa_nombre,
+      numero: factura.numero,
+      concepto: factura.items.map((item) => item.descripcion).join(' · '),
+      total: dinero(Number(factura.total)),
+      fechaPago: factura.pagada_en ? fechaCorta(partesFecha(factura.pagada_en)) : '',
+      metodo: NOMBRES_METODO[factura.metodo_pago] || '',
+      referencia: factura.referencia_pago || '',
+      conFacturaSat: Boolean(sat)
+    });
+    await enviarCorreo({
+      para: destino,
+      nombre: factura.empresa_nombre,
+      asunto: correo.asunto,
+      html: correo.html,
+      texto: correo.texto,
+      adjuntos: sat ? [{ nombre: nombreArchivoSat(factura, sat.mime), contenido: sat.archivo }] : []
+    });
+    return { enviado: true, destino };
+  } catch (error) {
+    if (!error.expose) console.error('Error enviando el agradecimiento de pago:', error);
+    return { enviado: false, error: error.expose ? error.message : 'no se pudo enviar el correo' };
+  }
+};
+
+const avisoAgradecimiento = (envio) => (envio.enviado
+  ? ` Se envió el agradecimiento a ${envio.destino}.`
+  : ` No se envió el agradecimiento: ${envio.error}.`);
+
 const listarFacturas = async (req, res) => {
   try {
     const filtros = [];
@@ -439,7 +484,8 @@ const registrarPago = async (req, res) => {
       [fechaPago, metodo, referencia, req.params.id]
     );
     if (!rows[0]) throw httpError(409, 'La factura no existe o ya no está pendiente');
-    res.json({ success: true, message: `Pago de ${rows[0].numero} registrado` });
+    const agradecimiento = await agradecerPago(req.params.id);
+    res.json({ success: true, agradecimiento, message: `Pago de ${rows[0].numero} registrado.${avisoAgradecimiento(agradecimiento)}` });
   } catch (error) {
     sendError(res, error, 'Error registrando el pago');
   }
@@ -502,7 +548,14 @@ const aceptarComprobante = async (req, res) => {
       [comprobante.factura_id, fechaPago, comprobante.referencia || `Comprobante ${comprobante.id}`]
     );
     await client.query('COMMIT');
-    res.json({ success: true, message: `Comprobante aceptado: la factura ${comprobante.numero} quedó pagada` });
+    client.release();
+    client = null;
+    const agradecimiento = await agradecerPago(comprobante.factura_id);
+    res.json({
+      success: true,
+      agradecimiento,
+      message: `Comprobante aceptado: la factura ${comprobante.numero} quedó pagada.${avisoAgradecimiento(agradecimiento)}`
+    });
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => {});
     sendError(res, error, 'Error aceptando el comprobante');

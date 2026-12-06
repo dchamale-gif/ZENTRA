@@ -293,7 +293,7 @@ async function voucherAction(accion, id, button) {
     if (accion === 'ver') return openBlob(`${platformApi}/comprobantes/${id}/archivo`, button, 'No se pudo abrir el comprobante');
     let body = {};
     if (accion === 'aceptar') {
-        if (!confirm('¿Confirmas que la transferencia está en la cuenta? La factura quedará pagada.')) return null;
+        if (!confirm('¿Confirmas que la transferencia está en la cuenta? La factura quedará pagada y al cliente le llegará un correo de agradecimiento.')) return null;
     } else {
         const motivo = prompt('¿Por qué rechazas el comprobante? El cliente verá este motivo.', 'No aparece en la cuenta');
         if (motivo === null) return null;
@@ -304,7 +304,7 @@ async function voucherAction(accion, id, button) {
         try {
             const data = await apiRequest(`/comprobantes/${id}/${accion}`, { method: 'POST', body: JSON.stringify(body) });
             closeModal('vouchersModal');
-            showMessage(data.message);
+            showMessage(data.message, data.agradecimiento?.enviado === false ? 'error' : 'success');
             await refreshData();
         } catch (error) {
             alert(error.message);
@@ -435,7 +435,7 @@ async function savePayment(event) {
             })
         });
         closeModal('paymentModal');
-        showMessage(data.message);
+        showMessage(data.message, data.agradecimiento?.enviado === false ? 'error' : 'success');
         await refreshData();
     } catch (error) {
         alert(error.message);
