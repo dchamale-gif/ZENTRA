@@ -50,6 +50,24 @@ const CierresCajaModule = {
             const button = event.target.closest('[data-revisar]');
             if (button) this.revisar(button.dataset.id, button.dataset.revisar);
         });
+        // «Ver ventas»: en cierres por aprobar, historial y cajas por cerrar.
+        ['cierresPorAprobar', 'cierresHistorial', 'cierresPendientes'].forEach((id) => {
+            document.getElementById(id)?.addEventListener('click', (event) => {
+                const button = event.target.closest('[data-cobros]');
+                if (!button) return;
+                if (button.dataset.cobros === 'caja') this.verCobrosCaja(Number(button.dataset.indice));
+                else this.verCobrosCierre(button.dataset.id);
+            });
+        });
+        document.getElementById('cierreCobrosTabla')?.addEventListener('change', (event) => {
+            if (event.target.id === 'cierreCobrosMetodo') this.renderCobros(event.target.value);
+        });
+        document.getElementById('cierreCobrosAcciones')?.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-revisar]');
+            if (!button) return;
+            this.closeCobros();
+            this.revisar(button.dataset.id, button.dataset.revisar);
+        });
     },
 
     async request(path, options = {}) {
@@ -154,7 +172,7 @@ const CierresCajaModule = {
                 <td class="text-right">${formatQ(cierre.recibido.total)}</td>
                 <td>${this.resultadoBadge(cierre.diferencia.total, cierre)}${this.detalleDiferencias(cierre)}${cierre.nota ? `<small class="cierre-sub">${this.escape(cierre.nota)}</small>` : ''}</td>
                 <td>${this.escape(cierre.registradoPor || '—')}<small class="cierre-sub">${this.fechaHora(cierre.registradoAt)}</small></td>
-                <td class="text-right cierre-acciones">${aprueba
+                <td class="text-right cierre-acciones">${this.botonVerCobros(cierre)}${aprueba
                     ? `<button class="btn btn-primary btn-sm" type="button" data-revisar="aprobar" data-id="${this.escape(cierre.id)}"><i class="fas fa-check" aria-hidden="true"></i> Aprobar</button>
                        <button class="btn btn-secondary btn-sm" type="button" data-revisar="rechazar" data-id="${this.escape(cierre.id)}">Rechazar</button>`
                     : '<span class="badge badge-warning">En revisión</span>'}</td>
@@ -224,7 +242,7 @@ const CierresCajaModule = {
                 <td class="text-right">${formatQ(caja.tarjeta)}</td>
                 <td class="text-right">${formatQ(caja.transferencia)}</td>
                 <td class="text-right"><strong>${formatQ(caja.total)}</strong></td>
-                <td class="text-right">${puedeCerrar ? `<button class="btn btn-primary btn-sm" type="button" data-cerrar="${indice}"><i class="fas fa-lock" aria-hidden="true"></i> Cerrar caja</button>` : ''}</td>
+                <td class="text-right cierre-acciones"><button class="btn btn-secondary btn-sm" type="button" data-cobros="caja" data-indice="${indice}"><i class="fas fa-list" aria-hidden="true"></i> Ver ventas</button>${puedeCerrar ? `<button class="btn btn-primary btn-sm" type="button" data-cerrar="${indice}"><i class="fas fa-lock" aria-hidden="true"></i> Cerrar caja</button>` : ''}</td>
             </tr>`).join('')}</tbody>
         </table>`;
     },
@@ -238,7 +256,7 @@ const CierresCajaModule = {
         contenedor.innerHTML = `<table class="data-table">
             <thead><tr><th scope="col">Cierre</th><th scope="col">Cajera</th><th scope="col">Cobros del</th><th scope="col" class="text-right">Sistema</th><th scope="col" class="text-right">Recibido</th><th scope="col">Resultado</th><th scope="col">Registró</th><th scope="col">Aprobó o rechazó</th></tr></thead>
             <tbody>${cierres.map((cierre) => `<tr>
-                <td><strong>${this.escape(cierre.numero)}</strong></td>
+                <td><strong>${this.escape(cierre.numero)}</strong>${cierre.cobros ? `<button class="btn-link cierre-ver" type="button" data-cobros="cierre" data-id="${this.escape(cierre.id)}">Ver ventas</button>` : ''}</td>
                 <td>${this.escape(cierre.cajeroNombre || '—')}</td>
                 <td>${this.fecha(cierre.desde)}${cierre.hasta && cierre.hasta !== cierre.desde ? ` al ${this.fecha(cierre.hasta)}` : ''}</td>
                 <td class="text-right">${formatQ(cierre.sistema.total)}</td>
@@ -367,6 +385,129 @@ const CierresCajaModule = {
 
     closeModal() {
         document.getElementById('cierreModal').style.display = 'none';
+        document.body.style.overflow = '';
+    },
+
+    // ---------- Desglose de ventas de un cierre ----------
+
+    botonVerCobros(cierre) {
+        return `<button class="btn btn-secondary btn-sm" type="button" data-cobros="cierre" data-id="${this.escape(cierre.id)}"><i class="fas fa-list" aria-hidden="true"></i> Ver ventas</button>`;
+    },
+
+    verCobrosCierre(id) {
+        const cierre = (this.state.cierres || []).find((entry) => entry.id === id);
+        if (!cierre) return;
+        const pendiente = cierre.estado === 'pendiente' && this.puedeAprobar();
+        this.abrirCobros({
+            titulo: `Ventas del cierre ${cierre.numero} · ${cierre.cajeroNombre || 'Sin usuario'}`,
+            ruta: `/${encodeURIComponent(id)}/cobros`,
+            sistema: cierre.sistema,
+            recibido: cierre.recibido,
+            acciones: pendiente
+                ? `<button class="btn btn-secondary" type="button" data-revisar="rechazar" data-id="${this.escape(id)}">Rechazar</button>
+                   <button class="btn btn-primary" type="button" data-revisar="aprobar" data-id="${this.escape(id)}"><i class="fas fa-check" aria-hidden="true"></i> Aprobar cierre</button>`
+                : ''
+        });
+    },
+
+    verCobrosCaja(indice) {
+        const caja = this.state.pendientes[indice];
+        if (!caja) return;
+        const query = new URLSearchParams({ cajeroId: caja.cajeroId ?? '', hasta: caja.hasta || '' });
+        this.abrirCobros({
+            titulo: `Ventas por cerrar · ${caja.cajeroNombre}`,
+            ruta: `/pendientes/cobros?${query}`,
+            sistema: caja,
+            recibido: null,
+            acciones: ''
+        });
+    },
+
+    async abrirCobros({ titulo, ruta, sistema, recibido, acciones }) {
+        this.state.detalle = { cobros: [], sistema, recibido };
+        document.getElementById('cierreCobrosTitle').textContent = titulo;
+        document.getElementById('cierreCobrosResumen').textContent = 'Cargando las ventas…';
+        document.getElementById('cierreCobrosTabla').innerHTML = '';
+        document.getElementById('cierreCobrosAcciones').innerHTML = `${acciones}
+            <button class="btn btn-secondary" type="button" onclick="CierresCajaModule.closeCobros()">Cerrar</button>`;
+        document.getElementById('cierreCobrosModal').style.display = 'flex';
+        document.body.style.overflow = 'hidden';
+        try {
+            const { cobros } = await this.request(ruta);
+            this.state.detalle.cobros = cobros;
+            this.renderCobros('');
+        } catch (error) {
+            document.getElementById('cierreCobrosResumen').textContent = `No se pudieron cargar las ventas: ${error.message}`;
+        }
+    },
+
+    // Lista de cobros en orden de hora; el filtro por método ayuda a cuadrar vouchers o transferencias.
+    renderCobros(metodo) {
+        const { cobros, sistema, recibido } = this.state.detalle;
+        const etiqueta = Object.fromEntries(this.METODOS.map((m) => [m.key, m.label]));
+        const visibles = metodo ? cobros.filter((cobro) => cobro.metodo === metodo) : cobros;
+        const varios = new Set(cobros.map((cobro) => String(cobro.registradoAt || '').slice(0, 10))).size > 1;
+        const metodos = this.METODOS.filter((m) => m.key !== 'otros' || cobros.some((cobro) => cobro.metodo === 'otros'));
+
+        document.getElementById('cierreCobrosResumen').innerHTML = metodos.map((m) => {
+            const suma = cobros.filter((cobro) => cobro.metodo === m.key).reduce((total, cobro) => total + cobro.monto, 0);
+            const contado = recibido ? recibido[m.key] : null;
+            const diferencia = contado === null ? 0 : Math.round((contado - suma) * 100) / 100;
+            return `<span class="cierre-cobros-metodo"><i class="fas ${m.icon}" aria-hidden="true"></i> ${m.label}: <strong>${formatQ(suma)}</strong>${diferencia
+                ? ` <span class="${diferencia < 0 ? 'cierre-falta' : 'cierre-sobra'}">(${diferencia < 0 ? 'falta' : 'sobra'} ${formatQ(Math.abs(diferencia))})</span>` : ''}</span>`;
+        }).join('') + `<span class="cierre-cobros-metodo">Total: <strong>${formatQ(sistema.total)}</strong> en ${cobros.length} ${cobros.length === 1 ? 'cobro' : 'cobros'}</span>`;
+
+        if (!cobros.length) {
+            document.getElementById('cierreCobrosTabla').innerHTML = '<p class="cierres-vacio">Este cierre no tiene cobros.</p>';
+            return;
+        }
+        const total = visibles.reduce((suma, cobro) => suma + cobro.monto, 0);
+        document.getElementById('cierreCobrosTabla').innerHTML = `
+            <div class="cierre-cobros-filtro">
+                <label for="cierreCobrosMetodo">Método</label>
+                <select id="cierreCobrosMetodo" class="form-input">
+                    <option value="">Todos</option>
+                    ${metodos.map((m) => `<option value="${m.key}"${m.key === metodo ? ' selected' : ''}>${m.label}</option>`).join('')}
+                </select>
+            </div>
+            <table class="data-table cierre-cobros">
+                <thead><tr><th scope="col">Hora</th><th scope="col">Venta</th><th scope="col">Cliente</th><th scope="col">Productos</th><th scope="col">Método</th><th scope="col" class="text-right">Monto</th></tr></thead>
+                <tbody>${visibles.map((cobro) => `<tr class="${cobro.origen === 'anulacion' ? 'cierre-cobro-anulacion' : ''}">
+                    <td class="cierre-cobro-hora">${this.hora(cobro.registradoAt, varios)}</td>
+                    <td><strong>${this.escape(cobro.numeroVenta)}</strong>${this.tipoCobro(cobro)}${cobro.factura ? `<small class="cierre-sub">Factura ${this.escape(cobro.factura)}${cobro.facturaAnulada ? ' (anulada)' : ''}</small>` : ''}</td>
+                    <td>${this.escape(cobro.cliente || 'Consumidor final')}</td>
+                    <td class="cierre-cobro-productos">${this.escape(cobro.productos || '—')}${cobro.observaciones ? `<small class="cierre-sub">${this.escape(cobro.observaciones)}</small>` : ''}</td>
+                    <td>${etiqueta[cobro.metodo] || 'Otros'}</td>
+                    <td class="text-right"><strong>${cobro.monto < 0 ? '−' : ''}${formatQ(Math.abs(cobro.monto))}</strong></td>
+                </tr>`).join('')}</tbody>
+                <tfoot><tr><th scope="row" colspan="5">${metodo ? `Total en ${etiqueta[metodo].toLowerCase()}` : 'Total'} (${visibles.length})</th><td class="text-right"><strong>${total < 0 ? '−' : ''}${formatQ(Math.abs(total))}</strong></td></tr></tfoot>
+            </table>`;
+    },
+
+    // Venta de contado no lleva etiqueta; abonos y anulaciones sí, para que no se confundan.
+    tipoCobro(cobro) {
+        if (cobro.origen === 'anulacion') {
+            return `<small class="cierre-sub cierre-falta">Venta anulada${cobro.motivoAnulacion ? `: ${this.escape(cobro.motivoAnulacion)}` : ''}</small>`;
+        }
+        if (cobro.origen !== 'contado') return `<small class="cierre-sub">Abono (venta de ${formatQ(cobro.ventaTotal)})</small>`;
+        if (cobro.ventaAnulada) return '<small class="cierre-sub">Anulada después</small>';
+        return '';
+    },
+
+    // created_at se guarda en UTC sin zona: se muestra en hora de Guatemala.
+    hora(valor, conFecha) {
+        if (!valor) return '—';
+        const fecha = new Date(`${String(valor).replace(' ', 'T').slice(0, 23)}Z`);
+        if (Number.isNaN(fecha.getTime())) return '—';
+        return fecha.toLocaleString('es-GT', {
+            timeZone: 'America/Guatemala',
+            ...(conFecha ? { day: '2-digit', month: '2-digit' } : {}),
+            hour: '2-digit', minute: '2-digit'
+        });
+    },
+
+    closeCobros() {
+        document.getElementById('cierreCobrosModal').style.display = 'none';
         document.body.style.overflow = '';
     },
 

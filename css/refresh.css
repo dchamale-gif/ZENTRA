@@ -1634,6 +1634,18 @@ tr.is-inactive td { color: var(--text-gray); }
 .cierre-sobra { color: #b45309; font-weight: 600; }
 .cierre-resultado { margin: 0 0 8px; color: var(--text-dark); font-weight: 600; }
 .cierre-resultado:empty { display: none; }
+/* Desglose de ventas de un cierre */
+.cierre-ver { display: block; padding: 0; margin-top: 2px; font-size: 12px; }
+#cierreCobrosResumen { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.cierre-cobros-metodo i { width: 16px; color: var(--primary-color); }
+.cierre-cobros-filtro { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.cierre-cobros-filtro label { margin: 0; font-size: 13px; color: var(--text-gray); }
+.cierre-cobros-filtro .form-input { width: auto; min-width: 160px; }
+.cierre-cobros td { vertical-align: top; }
+.cierre-cobro-hora { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cierre-cobro-productos { max-width: 340px; font-size: 13px; }
+.cierre-cobros tfoot th { text-align: right; color: var(--text-dark); }
+.cierre-cobro-anulacion td { background: #fef2f2; }
 @media (max-width: 600px) {
     .cierre-recibido .form-input { width: 100px; }
     .mi-caja-metodo strong { font-size: 20px; }

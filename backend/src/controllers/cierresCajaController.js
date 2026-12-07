@@ -311,6 +311,85 @@ const aprobar = async (req, res) => {
   }
 };
 
+// Cada cobro con su venta, cliente, productos y factura: el desglose que revisa quien aprueba.
+const COBROS_DETALLE = `
+  SELECT p.id, p.monto, p.metodo_pago, p.origen, p.fecha, p.created_at::text AS created_at, p.observaciones,
+         v.id AS venta_id, v.numero_venta, v.total AS venta_total, v.estado AS venta_estado, v.anulacion_motivo,
+         COALESCE(c.nombre, v.factura_receptor_nombre) AS cliente,
+         (SELECT string_agg(
+                   trim(to_char(vi.cantidad, 'FM999999990.##'), '.') || ' × ' || COALESCE(m.nombre, a.nombre_articulo, 'Concepto general'),
+                   ', ' ORDER BY vi.created_at, vi.id)
+            FROM venta_items vi
+            LEFT JOIN medicinas m ON m.id = vi.medicina_id
+            LEFT JOIN codigos_articulos a ON a.id = vi.articulo_id
+           WHERE vi.venta_id = v.id) AS productos,
+         (SELECT d.serie || '-' || d.numero FROM fel_documentos d
+           WHERE d.venta_id = v.id AND d.estado IN ('certificado', 'anulado')
+           ORDER BY d.estado = 'certificado' DESC, d.created_at DESC LIMIT 1) AS factura,
+         (SELECT d.estado FROM fel_documentos d
+           WHERE d.venta_id = v.id AND d.estado IN ('certificado', 'anulado')
+           ORDER BY d.estado = 'certificado' DESC, d.created_at DESC LIMIT 1) AS factura_estado
+  FROM pagos_factura p
+  JOIN ventas v ON v.id = p.venta_id
+  LEFT JOIN clientes c ON c.id = v.cliente_id`;
+
+const mapCobro = (row) => ({
+  id: row.id,
+  monto: Number(row.monto),
+  metodo: metodoClave(row.metodo_pago),
+  origen: row.origen,
+  fecha: fechaTexto(row.fecha),
+  registradoAt: row.created_at,
+  observaciones: row.observaciones,
+  ventaId: row.venta_id,
+  numeroVenta: row.numero_venta,
+  ventaTotal: Number(row.venta_total),
+  ventaAnulada: row.venta_estado === 'anulada',
+  motivoAnulacion: row.anulacion_motivo,
+  cliente: row.cliente,
+  productos: row.productos,
+  factura: row.factura,
+  facturaAnulada: row.factura_estado === 'anulado'
+});
+
+function metodoClave(metodo) {
+  const valor = String(metodo || '').toLowerCase();
+  return METODOS.includes(valor) ? valor : 'otros';
+}
+
+/** GET /api/cierres-caja/:id/cobros — los cobros que forman un cierre. */
+const cobrosDeCierre = async (req, res) => {
+  try {
+    const cierre = (await pool.query('SELECT id FROM cierres_caja WHERE id = $1', [req.params.id])).rows[0];
+    if (!cierre) throw httpError(404, 'Cierre no encontrado');
+    const { rows } = await pool.query(`${COBROS_DETALLE} WHERE p.cierre_id = $1 ORDER BY p.created_at, p.id`, [cierre.id]);
+    res.json({ success: true, cobros: rows.map(mapCobro) });
+  } catch (error) {
+    sendError(res, error, 'Error obteniendo los cobros del cierre');
+  }
+};
+
+/** GET /api/cierres-caja/pendientes/cobros?cajeroId=&hasta= — los cobros de una caja aún por cerrar. */
+const cobrosPendientes = async (req, res) => {
+  try {
+    const cajeroId = req.query.cajeroId === undefined || req.query.cajeroId === '' || req.query.cajeroId === 'null'
+      ? null : Number(req.query.cajeroId);
+    if (cajeroId !== null && !Number.isInteger(cajeroId)) throw httpError(400, 'Cajera no válida');
+    const hasta = req.query.hasta ? String(req.query.hasta) : null;
+    if (hasta && Number.isNaN(Date.parse(hasta.replace(' ', 'T')))) throw httpError(400, 'Fecha no válida');
+    const { rows } = await pool.query(
+      `${COBROS_DETALLE}
+       WHERE p.cierre_id IS NULL AND p.usuario_id IS NOT DISTINCT FROM $1
+         AND ($2::timestamp IS NULL OR p.created_at <= $2::timestamp)
+       ORDER BY p.created_at, p.id`,
+      [cajeroId, hasta]
+    );
+    res.json({ success: true, cobros: rows.map(mapCobro) });
+  } catch (error) {
+    sendError(res, error, 'Error obteniendo los cobros por cerrar');
+  }
+};
+
 /** POST /api/cierres-caja/:id/rechazar { motivo } — los cobros vuelven a quedar por cerrar. */
 const rechazar = async (req, res) => {
   let client;
@@ -341,4 +420,4 @@ const rechazar = async (req, res) => {
   }
 };
 
-module.exports = { miCaja, pendientes, listar, registrar, registrarMiCierre, aprobar, rechazar };
+module.exports = { miCaja, pendientes, cobrosPendientes, listar, cobrosDeCierre, registrar, registrarMiCierre, aprobar, rechazar };
