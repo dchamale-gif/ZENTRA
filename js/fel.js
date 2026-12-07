@@ -258,6 +258,11 @@ const FelModule = {
                 <div class="form-group fel-anular" hidden id="felAnularGroup">
                     <label for="felMotivo">Motivo de la anulación</label>
                     <input id="felMotivo" class="form-input" maxlength="255" placeholder="Ej: error en el NIT del cliente">
+                    <label class="checkbox-line fel-anular-venta">
+                        <input type="checkbox" id="felAnularVenta">
+                        Se devolvió el dinero (o la venta se registró de más): anular también la venta
+                    </label>
+                    <small>Devuelve las existencias y descuenta el cobro en el siguiente corte de caja. Déjala sin marcar si solo vas a corregir la factura y emitir otra.</small>
                 </div>` : ''}
                 <p id="felModalError" class="form-error" role="alert" hidden></p>`;
             footer.innerHTML = `
@@ -370,13 +375,26 @@ const FelModule = {
             return;
         }
         button.disabled = true;
+        const anularVenta = document.getElementById('felAnularVenta')?.checked === true;
         try {
             await this.request(`/api/fel/documentos/${encodeURIComponent(this.state.venta.factura.id)}/anular`, {
                 method: 'POST', body: JSON.stringify({ motivo: motivo.value.trim() })
             });
             const ventaId = this.state.venta.id;
             this.closeModal();
-            showNotification('Factura anulada. Puedes imprimir la anulación, modificar la venta o emitir otra factura.', 'success');
+            if (anularVenta) {
+                // La factura ya quedó anulada en la SAT; la venta se anula aparte.
+                try {
+                    const data = await this.request(`/api/ventas/${encodeURIComponent(ventaId)}/anular`, {
+                        method: 'POST', body: JSON.stringify({ motivo: motivo.value.trim() })
+                    });
+                    showNotification(`Factura anulada. ${data.message}`, 'success');
+                } catch (ventaError) {
+                    showNotification(`La factura se anuló, pero la venta no: ${ventaError.message}. Anúlala desde Ventas con el botón de anular.`, 'error');
+                }
+            } else {
+                showNotification('Factura anulada. Puedes imprimir la anulación, modificar la venta o emitir otra factura.', 'success');
+            }
             await VentasModule.loadData();
             // Se vuelve a abrir ya anulada, con el botón «Imprimir anulación».
             const actualizada = VentasModule.state.ventas.find(entry => String(entry.id) === String(ventaId));

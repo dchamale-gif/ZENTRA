@@ -77,7 +77,7 @@ const CierresCajaModule = {
             if (cerrar) cerrar.hidden = !pendiente.cobros;
             const periodo = document.getElementById('miCajaPeriodo');
             periodo.textContent = pendiente.cobros
-                ? `Cobrado desde ${ultimoCierre ? `tu último cierre (${this.fechaHora(ultimoCierre.aprobadoAt)})` : `el ${this.fecha(pendiente.desde)}`}: ${pendiente.ventas} ${pendiente.ventas === 1 ? 'venta' : 'ventas'}${pendiente.abonos ? ` y ${pendiente.abonos} ${pendiente.abonos === 1 ? 'abono' : 'abonos'}` : ''}.`
+                ? `Cobrado desde ${ultimoCierre ? `tu último cierre (${this.fechaHora(ultimoCierre.aprobadoAt)})` : `el ${this.fecha(pendiente.desde)}`}: ${this.resumenCobros(pendiente)}.`
                 : 'Aún no has cobrado nada desde tu último cierre.';
             const metodos = this.METODOS.filter((metodo) => metodo.key !== 'otros' || pendiente.otros);
             document.getElementById('miCajaMetodos').innerHTML = metodos.map((metodo) => `
@@ -197,6 +197,16 @@ const CierresCajaModule = {
         }
     },
 
+    // «5 ventas, 1 abono y 1 venta anulada (−Q84.00)»: la anulación ya está restada de cada método.
+    resumenCobros(caja, separador = null) {
+        const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+        const partes = [plural(caja.ventas, 'venta', 'ventas')];
+        if (caja.abonos) partes.push(plural(caja.abonos, 'abono', 'abonos'));
+        if (caja.anulaciones) partes.push(`${plural(caja.anulaciones, 'venta anulada', 'ventas anuladas')} (−${formatQ(Math.abs(caja.anulado || 0))})`);
+        if (separador) return partes.join(separador);
+        return partes.length > 1 ? `${partes.slice(0, -1).join(', ')} y ${partes[partes.length - 1]}` : partes[0];
+    },
+
     renderPendientes() {
         const puedeCerrar = this.puedeCerrar();
         const contenedor = document.getElementById('cierresPendientes');
@@ -208,7 +218,7 @@ const CierresCajaModule = {
         <table class="data-table">
             <thead><tr><th scope="col">Cajera</th><th scope="col">Desde</th><th scope="col" class="text-right">Efectivo</th><th scope="col" class="text-right">Tarjeta</th><th scope="col" class="text-right">Transferencia</th><th scope="col" class="text-right">Total</th><th scope="col"><span class="sr-only">Cerrar</span></th></tr></thead>
             <tbody>${this.state.pendientes.map((caja, indice) => `<tr>
-                <td><strong>${this.escape(caja.cajeroNombre)}</strong><small class="cierre-sub">${caja.ventas} ${caja.ventas === 1 ? 'venta' : 'ventas'}${caja.abonos ? ` · ${caja.abonos} ${caja.abonos === 1 ? 'abono' : 'abonos'}` : ''}${caja.otros ? ` · otros ${formatQ(caja.otros)}` : ''}</small></td>
+                <td><strong>${this.escape(caja.cajeroNombre)}</strong><small class="cierre-sub">${this.resumenCobros(caja, ' · ')}${caja.otros ? ` · otros ${formatQ(caja.otros)}` : ''}</small></td>
                 <td>${this.fecha(caja.desde)}${caja.hastaFecha !== caja.desde ? ` al ${this.fecha(caja.hastaFecha)}` : ''}</td>
                 <td class="text-right">${formatQ(caja.efectivo)}</td>
                 <td class="text-right">${formatQ(caja.tarjeta)}</td>
@@ -257,7 +267,7 @@ const CierresCajaModule = {
         const th = document.getElementById('cierreRecibidoTh');
         if (th) th.textContent = caja.propio ? 'Lo que entregas' : 'Lo que recibiste';
         document.getElementById('cierrePeriodo').textContent =
-            `Cobros del ${this.fecha(caja.desde)}${caja.hastaFecha !== caja.desde ? ` al ${this.fecha(caja.hastaFecha)}` : ''}: ${caja.ventas} ${caja.ventas === 1 ? 'venta' : 'ventas'}${caja.abonos ? ` y ${caja.abonos} ${caja.abonos === 1 ? 'abono' : 'abonos'}` : ''}. ${caja.propio
+            `Cobros del ${this.fecha(caja.desde)}${caja.hastaFecha !== caja.desde ? ` al ${this.fecha(caja.hastaFecha)}` : ''}: ${this.resumenCobros(caja)}. ${caja.propio
                 ? 'Cuenta el efectivo y los vouchers que entregas y escribe lo que de verdad hay. El administrador lo revisa y confirma.'
                 : 'Escribe lo que de verdad recibiste.'}`;
         const metodos = this.METODOS.filter((metodo) => metodo.key !== 'otros' || caja.otros);

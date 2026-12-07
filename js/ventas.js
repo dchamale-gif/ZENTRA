@@ -191,7 +191,10 @@ const VentasModule = {
         if (!container) return;
         const totales = Object.fromEntries(this.METODOS_RESUMEN.map(m => [m.id, { cantidad: 0, total: 0, pendiente: 0 }]));
         let total = 0;
-        this.state.ventas.forEach(venta => {
+        // Las ventas anuladas no suman: su cobro se devolvió.
+        const vigentes = this.state.ventas.filter(venta => !this.anulada(venta));
+        const anuladas = this.state.ventas.length - vigentes.length;
+        vigentes.forEach(venta => {
             total += Number(venta.total) || 0;
             // Un pago dividido suma a cada forma la parte que se pagó con ella.
             this.partesDePago(venta).forEach(parte => {
@@ -210,7 +213,8 @@ const VentasModule = {
                 <strong>${formatQ(monto)}</strong>
                 <small>${detalle}${extra}</small>
             </button>`;
-        container.innerHTML = card('', 'Total vendido', 'fa-chart-line', total, ventas(this.state.ventas.length)) +
+        container.innerHTML = card('', 'Total vendido', 'fa-chart-line', total, ventas(vigentes.length),
+                anuladas ? ` · ${anuladas} ${anuladas === 1 ? 'anulada' : 'anuladas'}` : '') +
             this.METODOS_RESUMEN.map(m => {
                 const fila = totales[m.id];
                 const extra = m.id === 'credito' && fila.pendiente > 0 ? ` · por cobrar ${formatQ(fila.pendiente)}` : '';
@@ -306,13 +310,13 @@ const VentasModule = {
             return;
         }
         tbody.innerHTML = ventas.map(venta => `
-            <tr>
+            <tr${this.anulada(venta) ? ' class="venta-anulada"' : ''}>
                 <td><strong>${this.escapeHtml(venta.numero_venta)}</strong></td>
                 <td>${this.formatDate(venta.fecha)}${venta.hora_ticket ? `<small class="venta-hora">${this.escapeHtml(venta.hora_ticket)}</small>` : ''}</td>
                 <td>${this.escapeHtml(this.clienteNombre(venta))}</td>
                 <td>${formatQ(Number(venta.total || 0))}</td>
                 <td>${this.paymentCell(venta)}</td>
-                <td>${typeof FelModule !== 'undefined' ? FelModule.comprobanteCell(venta) : ''}</td>
+                <td>${this.anulada(venta) ? this.anuladaCell(venta) : typeof FelModule !== 'undefined' ? FelModule.comprobanteCell(venta) : ''}</td>
                 <td class="actions">
                     <button class="btn-icon" type="button" title="Imprimir, PDF o WhatsApp" aria-label="Imprimir o enviar el comprobante de ${this.escapeHtml(venta.numero_venta)}" onclick="VentasModule.openComprobante('${this.escapeHtml(venta.id)}')">
                         <i class="fas fa-print" aria-hidden="true"></i>
@@ -321,14 +325,50 @@ const VentasModule = {
                     <button class="btn-icon" type="button" title="Ver detalle" aria-label="Ver detalle de ${this.escapeHtml(venta.numero_venta)}" onclick="VentasModule.viewSale('${this.escapeHtml(venta.id)}')">
                         <i class="fas fa-eye" aria-hidden="true"></i>
                     </button>
+                    ${this.anulada(venta) ? '' : `
                     <button class="btn-icon btn-edit" type="button" title="Editar venta" aria-label="Editar ${this.escapeHtml(venta.numero_venta)}" onclick="VentasModule.editSale('${this.escapeHtml(venta.id)}')">
                         <i class="fas fa-edit" aria-hidden="true"></i>
                     </button>
+                    ${this.puedeAnular(venta) ? `<button class="btn-icon btn-delete" type="button" title="Anular venta (se devolvió el dinero)" aria-label="Anular ${this.escapeHtml(venta.numero_venta)}" onclick="VentasModule.anularSale('${this.escapeHtml(venta.id)}')">
+                        <i class="fas fa-ban" aria-hidden="true"></i>
+                    </button>` : ''}
                     <button class="btn-icon btn-delete" type="button" title="Eliminar venta" aria-label="Eliminar ${this.escapeHtml(venta.numero_venta)}" onclick="VentasModule.deleteSale('${this.escapeHtml(venta.id)}')">
                         <i class="fas fa-trash" aria-hidden="true"></i>
-                    </button>
+                    </button>`}
                 </td>
             </tr>`).join('');
+    },
+
+    anulada(venta) {
+        return venta.estado === 'anulada';
+    },
+
+    // Se anula cuando no tiene factura vigente (si la tiene, primero se anula en la SAT).
+    puedeAnular(venta) {
+        const factura = venta.factura;
+        return !this.anulada(venta) && (!factura || ['error', 'anulado'].includes(factura.estado));
+    },
+
+    anuladaCell(venta) {
+        const detalle = [venta.anulacion_motivo, venta.anulada_por_nombre].filter(Boolean).join(' · ');
+        return `<span class="badge badge-danger" title="${this.escapeHtml(detalle)}">Venta anulada</span>${detalle ? `<small class="venta-hora">${this.escapeHtml(detalle)}</small>` : ''}`;
+    },
+
+    async anularSale(id) {
+        const venta = this.state.ventas.find(entry => String(entry.id) === String(id));
+        if (!venta) return;
+        const motivo = prompt(`¿Por qué se anula la venta ${venta.numero_venta} por ${formatQ(Number(venta.total))}?\n\nSe devuelven las existencias, sale de Caja el efectivo y el cobro se descuenta en el siguiente corte de caja de quien cobró. No se puede deshacer.`, '');
+        if (motivo === null) return;
+        if (!motivo.trim()) return this.notify('Escribe el motivo de la anulación.', 'error');
+        try {
+            const data = await this.apiRequest(`/api/ventas/${encodeURIComponent(id)}/anular`, {
+                method: 'POST', body: JSON.stringify({ motivo: motivo.trim() })
+            });
+            await this.loadData();
+            this.notify(data.message, 'success');
+        } catch (error) {
+            this.notify(error.message, 'error');
+        }
     },
 
     // Si se facturó a un NIT, el nombre de la factura dice más que «Consumidor final».
@@ -349,6 +389,7 @@ const VentasModule = {
     facturaButton(venta) {
         if (typeof FelModule === 'undefined') return '';
         const vigente = venta.factura && venta.factura.estado !== 'error';
+        if (this.anulada(venta) && !vigente) return '';
         const externa = !vigente && !FelModule.activa() && (venta.factura_solicitada || venta.factura_externa);
         if (!vigente && !externa && !FelModule.activa()) return '';
         const label = vigente || venta.factura_externa ? 'Ver factura' : externa ? 'Registrar factura emitida' : 'Emitir factura';

@@ -3,7 +3,7 @@ const pool = require('../db/connection');
 const { registrarMovimientoCaja } = require('../utils/cajaLedger');
 
 // Cierre de caja. Cada cobro (venta de contado o abono) queda en pagos_factura con su método y
-// quien cobró. La cajera ve lo que lleva cobrado desde su último cierre. Quien tiene «Cierre de
+// quien cobró; al anular una venta, su cobro entra en negativo (origen 'anulacion'). La cajera ve lo que lleva cobrado desde su último cierre. Quien tiene «Cierre de
 // caja» compara eso con lo que recibió (efectivo entregado, vouchers de tarjeta, transferencias
 // vistas en la cuenta) y registra el cierre; el administrador o quien tenga «Aprobar cierres y
 // depósitos» lo aprueba o lo rechaza. Los cobros incluidos quedan marcados y sus ventas ya no se
@@ -27,7 +27,10 @@ const fechaTexto = (valor) => (valor instanceof Date ? valor.toISOString().slice
 const TOTALES = `
   COUNT(*)::int AS cobros,
   (COUNT(*) FILTER (WHERE p.origen = 'contado'))::int AS ventas,
-  (COUNT(*) FILTER (WHERE p.origen <> 'contado'))::int AS abonos,
+  (COUNT(*) FILTER (WHERE p.origen NOT IN ('contado', 'anulacion')))::int AS abonos,
+  -- Ventas anuladas: su cobro entra en negativo y resta del método con que se cobró.
+  (COUNT(*) FILTER (WHERE p.origen = 'anulacion'))::int AS anulaciones,
+  COALESCE(SUM(p.monto) FILTER (WHERE p.origen = 'anulacion'), 0) AS anulado,
   COALESCE(SUM(p.monto) FILTER (WHERE lower(p.metodo_pago) = 'efectivo'), 0) AS efectivo,
   COALESCE(SUM(p.monto) FILTER (WHERE lower(p.metodo_pago) = 'tarjeta'), 0) AS tarjeta,
   COALESCE(SUM(p.monto) FILTER (WHERE lower(p.metodo_pago) = 'transferencia'), 0) AS transferencia,
@@ -40,6 +43,8 @@ const mapTotales = (row) => ({
   cobros: row.cobros,
   ventas: row.ventas,
   abonos: row.abonos,
+  anulaciones: row.anulaciones,
+  anulado: Number(row.anulado),
   efectivo: Number(row.efectivo),
   tarjeta: Number(row.tarjeta),
   transferencia: Number(row.transferencia),

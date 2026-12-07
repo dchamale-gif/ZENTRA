@@ -233,6 +233,7 @@ const emitirFactura = async (ventaId, receptorInput, userId, felHabilitada) => {
     [ventaId]
   );
   if (!venta.rows[0]) throw httpError(404, 'Venta no encontrada');
+  if (venta.rows[0].estado === 'anulada') throw httpError(409, 'La venta está anulada; no se puede facturar');
   revisarLimiteCf(receptor, venta.rows[0].total);
   const lineas = await pool.query(
     `SELECT vi.cantidad, vi.precio_unitario, COALESCE(a.nombre_articulo, m.nombre, 'Producto') AS descripcion,

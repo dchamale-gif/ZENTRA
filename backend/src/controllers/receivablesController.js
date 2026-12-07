@@ -240,7 +240,7 @@ class ReceivablesController {
         try {
             await client.query('BEGIN');
             const venta = await client.query(
-                `SELECT v.id, v.numero_venta, v.cliente_id,
+                `SELECT v.id, v.numero_venta, v.cliente_id, v.estado,
                         v.total - COALESCE((SELECT SUM(monto) FROM pagos_factura WHERE venta_id = v.id), 0) AS pendiente
                  FROM ventas v WHERE v.id = $1 FOR UPDATE`,
                 [venta_id]
@@ -250,6 +250,10 @@ class ReceivablesController {
                 return res.status(404).json({ success: false, message: 'Factura no encontrada' });
             }
 
+            if (venta.rows[0].estado === 'anulada') {
+                await client.query('ROLLBACK');
+                return res.status(409).json({ success: false, message: `La venta ${venta.rows[0].numero_venta} está anulada; no recibe pagos` });
+            }
             const { numero_venta: numeroVenta, cliente_id: clienteId } = venta.rows[0];
             const pendiente = parseFloat(venta.rows[0].pendiente);
             if (monto > pendiente + 0.005) {

@@ -17,6 +17,8 @@ router.post('/receptores', rolePermissionMiddleware(['ventas_create']), clientes
 router.post('/', sincronizarTrasMovimiento, rolePermissionMiddleware(['ventas_create']), ventasController.createVenta);
 router.post('/:id/factura-externa', rolePermissionMiddleware(['ventas_edit']), ventasController.registrarFacturaExterna);
 router.put('/:id', sincronizarTrasMovimiento, rolePermissionMiddleware(['ventas_edit']), ventasController.updateVenta);
+router.post('/:id/anular', sincronizarTrasMovimiento, rolePermissionMiddleware(['ventas_delete']), ventasController.anularVenta);
 router.delete('/:id', sincronizarTrasMovimiento, rolePermissionMiddleware(['ventas_delete']), ventasController.deleteVenta);
 
 module.exports = router;
+

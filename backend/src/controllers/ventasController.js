@@ -19,6 +19,7 @@ const VENTA_SELECT = `
          to_char((v.created_at AT TIME ZONE current_setting('TimeZone')) AT TIME ZONE 'America/Guatemala', 'HH24:MI') AS hora_ticket,
          v.factura_solicitada, v.factura_receptor_id, v.factura_receptor_tipo, v.factura_receptor_nombre,
          v.factura_externa, v.factura_externa_at,
+         v.anulada_at, v.anulada_por_nombre, v.anulacion_motivo,
          COALESCE(c.nombre, 'Consumidor final') AS receptor_nombre,
          CASE WHEN v.cliente_id IS NOT NULL THEN 'cliente' ELSE 'consumidor' END AS receptor_tipo,
          c.nit AS cliente_nit, c.dpi AS cliente_dpi, c.telefono AS cliente_telefono,
@@ -54,7 +55,8 @@ const VENTA_SELECT = `
   FROM ventas v
   LEFT JOIN clientes c ON c.id = v.cliente_id
   LEFT JOIN (
-    SELECT venta_id, SUM(monto) AS pagado FROM pagos_factura GROUP BY venta_id
+    -- Lo pagado por el cliente; el cobro negativo de la anulación no deja saldo pendiente.
+    SELECT venta_id, SUM(monto) AS pagado FROM pagos_factura WHERE origen <> 'anulacion' GROUP BY venta_id
   ) pg ON pg.venta_id = v.id
   LEFT JOIN venta_items vi ON vi.venta_id = v.id
   LEFT JOIN medicinas m ON m.id = vi.medicina_id
@@ -341,8 +343,12 @@ const assertSinFacturaVigente = async (client, ventaId, accion) => {
   }
   // Las facturas anuladas se conservan como registro fiscal junto con su venta.
   if (accion === 'eliminarla' && result.rows.length) {
-    throw httpError(409, 'La venta tiene facturas anuladas que deben conservarse; no se puede eliminar');
+    throw httpError(409, 'La venta tiene facturas anuladas que deben conservarse; no se puede eliminar. Si se devolvió el dinero, anula la venta');
   }
+};
+
+const assertNoAnulada = (venta, accion) => {
+  if (venta.estado === 'anulada') throw httpError(409, `La venta ${venta.numero_venta} está anulada; no se puede ${accion}`);
 };
 
 // Una venta cuyo cobro ya entró en un cierre de caja aprobado no se puede cambiar: el cierre
@@ -553,8 +559,9 @@ const updateVenta = async (req, res) => {
     client = await pool.connect();
     await client.query('BEGIN');
     await validateReceiver(client, header.clienteId);
-    const existing = await client.query('SELECT id, descuento FROM ventas WHERE id = $1 FOR UPDATE', [req.params.id]);
+    const existing = await client.query('SELECT id, numero_venta, estado, descuento FROM ventas WHERE id = $1 FOR UPDATE', [req.params.id]);
     if (existing.rows.length === 0) throw httpError(404, 'Venta no encontrada');
+    assertNoAnulada(existing.rows[0], 'modificar');
     assertPuedeDescontar(importes, puedeDescontar(req), existing.rows[0].descuento);
     await assertSinFacturaVigente(client, req.params.id, 'modificarla');
     await assertSinCierreCaja(client, req.params.id, 'modificarla');
@@ -593,8 +600,9 @@ const updateVenta = async (req, res) => {
 // Elimina la venta dentro de la transacción del llamador: devuelve la existencia, quita el
 // pago de contado y la entrada a caja. La usan Ventas y la anulación de pedidos de la web.
 const eliminarVenta = async (client, ventaId) => {
-  const existing = await client.query('SELECT id FROM ventas WHERE id = $1 FOR UPDATE', [ventaId]);
+  const existing = await client.query('SELECT id, numero_venta, estado FROM ventas WHERE id = $1 FOR UPDATE', [ventaId]);
   if (existing.rows.length === 0) throw httpError(404, 'Venta no encontrada');
+  assertNoAnulada(existing.rows[0], 'eliminar');
   await assertSinFacturaVigente(client, ventaId, 'eliminarla');
   await assertSinCierreCaja(client, ventaId, 'eliminarla');
   if (await getAbonos(client, ventaId) > 0) {
@@ -603,6 +611,82 @@ const eliminarVenta = async (client, ventaId) => {
   await revertirPago(client, ventaId);
   await restoreStock(client, ventaId);
   await client.query('DELETE FROM ventas WHERE id = $1', [ventaId]);
+};
+
+/**
+ * Anula una venta ya cobrada (se devolvió el dinero o se registró de más) sin borrarla, aunque
+ * su cobro ya esté en un cierre aprobado: devuelve la existencia, saca de Caja el efectivo y
+ * registra cada cobro en negativo a nombre de quien cobró, para que su siguiente corte de caja
+ * lo descuente. La factura, si tenía, debe anularse antes en la SAT.
+ */
+const anularVentaCobrada = async (client, ventaId, { motivo, userId, userNombre }) => {
+  const existing = await client.query('SELECT * FROM ventas WHERE id = $1 FOR UPDATE', [ventaId]);
+  const venta = existing.rows[0];
+  if (!venta) throw httpError(404, 'Venta no encontrada');
+  assertNoAnulada(venta, 'anular otra vez');
+  await assertSinFacturaVigente(client, ventaId, 'anular la venta');
+
+  const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guatemala' }).format(new Date());
+  const pagos = await client.query(
+    `SELECT id, monto, metodo_pago, usuario_id FROM pagos_factura
+     WHERE venta_id = $1 AND origen <> 'anulacion' ORDER BY created_at, id`,
+    [ventaId]
+  );
+  for (const pago of pagos.rows) {
+    await client.query(
+      `INSERT INTO pagos_factura (id, venta_id, monto, fecha, metodo_pago, observaciones, usuario_id, origen)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'anulacion')`,
+      [`ANUL-${pago.id}`.slice(0, 50), ventaId, -Number(pago.monto), hoy, pago.metodo_pago,
+        `Anulación de la venta ${venta.numero_venta}: ${motivo}`.slice(0, 500), pago.usuario_id]
+    );
+  }
+  const efectivo = pagos.rows
+    .filter((pago) => String(pago.metodo_pago).toLowerCase() === 'efectivo')
+    .reduce((suma, pago) => suma + Number(pago.monto), 0);
+  if (efectivo > 0) {
+    await registrarMovimientoCaja(client, {
+      direccion: 'salida',
+      tipoMovimiento: 'Anulación de venta',
+      monto: Math.round(efectivo * 100) / 100,
+      descripcion: `Anulación de la venta ${venta.numero_venta}: ${motivo}`,
+      fecha: hoy,
+      clienteId: venta.cliente_id,
+      referencia: venta.numero_venta,
+      userId
+    });
+  }
+  await restoreStock(client, ventaId);
+  await client.query(
+    `UPDATE ventas SET estado = 'anulada', anulada_at = NOW(), anulada_por = $2, anulada_por_nombre = $3,
+       anulacion_motivo = $4, updated_at = NOW()
+     WHERE id = $1`,
+    [ventaId, userId, userNombre, motivo]
+  );
+  return { numero: venta.numero_venta, cobros: pagos.rows.length, efectivo };
+};
+
+const anularVenta = async (req, res) => {
+  let client;
+  try {
+    const motivo = String(req.body.motivo || '').trim().slice(0, 255);
+    if (!motivo) throw httpError(400, 'Escribe el motivo de la anulación, por ejemplo «venta repetida»');
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const userNombre = [req.user.nombre, req.user.apellido].filter(Boolean).join(' ') || req.user.email || null;
+    const resultado = await anularVentaCobrada(client, req.params.id, { motivo, userId: req.user.id, userNombre });
+    await client.query('COMMIT');
+    res.status(200).json({
+      success: true,
+      message: resultado.cobros
+        ? `Venta ${resultado.numero} anulada: existencias devueltas y su cobro se descontará en el siguiente corte de caja.`
+        : `Venta ${resultado.numero} anulada y existencias devueltas.`
+    });
+  } catch (error) {
+    if (client) await client.query('ROLLBACK');
+    sendError(res, error, 'Error anulando la venta');
+  } finally {
+    if (client) client.release();
+  }
 };
 
 const deleteVenta = async (req, res) => {
@@ -649,6 +733,6 @@ const registrarFacturaExterna = async (req, res) => {
 };
 
 module.exports = {
-  getVentas, getReceptores, createVenta, updateVenta, deleteVenta, registrarFacturaExterna,
+  getVentas, getReceptores, createVenta, updateVenta, deleteVenta, anularVenta, anularVentaCobrada, registrarFacturaExterna,
   registrarVenta, eliminarVenta, sendError, httpError
 };
