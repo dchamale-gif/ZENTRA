@@ -250,12 +250,10 @@ const cobrarCuenta = async (req, res) => {
     }
     // Factura: el NIT (y la configuración, si hay FEL) se revisan antes de cobrar, para no
     // registrar la venta con datos malos. Sin facturación activa la factura queda pendiente.
-    // Con facturación activa el ticket también se certifica: a consumidor final, sin pedir NIT.
-    const pideFactura = req.body.comprobante === 'factura';
-    const felActiva = await facturacionActiva(req.organization.felHabilitada);
-    const conFactura = pideFactura || felActiva;
-    const receptorInput = pideFactura ? req.body.receptor : { id: 'CF', nombre: 'Consumidor Final' };
-    const certificar = conFactura && felActiva;
+    // El ticket no se envía a la SAT (2026-12-07): si el cliente la pide después, se emite desde Ventas.
+    const conFactura = req.body.comprobante === 'factura';
+    const receptorInput = req.body.receptor;
+    const certificar = conFactura && await facturacionActiva(req.organization.felHabilitada);
     const receptor = conFactura ? normalizarReceptor(receptorInput) : null;
     if (certificar) await prepararFactura(receptorInput, req.organization.felHabilitada);
 

@@ -760,8 +760,7 @@ const PosModule = {
         const fel = typeof FelModule !== 'undefined' && FelModule.activa();
         document.getElementById('posComprobante').hidden = typeof FelModule === 'undefined';
         document.getElementById('posReceptorPendiente').hidden = fel;
-        // De Q2,500 en adelante no se puede facturar a CF: va marcada la factura para pedir el NIT.
-        if (fel && (FelModule.state.estado.comprobantePorDefecto === 'factura' || this.totalACobrar() >= FelModule.LIMITE_CF)) {
+        if (fel && FelModule.state.estado.comprobantePorDefecto === 'factura') {
             document.querySelector('input[name="posComprobante"][value="factura"]').checked = true;
         }
         document.getElementById('posPrintPaper').value = this.readPaper();
@@ -815,7 +814,7 @@ const PosModule = {
         const cashGroup = document.getElementById('posCashGroup');
         cashGroup.hidden = efectivo <= 0;
         document.getElementById('posReceptor').hidden = this.comprobante() !== 'factura';
-        // Con facturación activa el ticket se certifica a consumidor final (lo hace el servidor).
+        // Con facturación activa el ticket no va a la SAT; la factura se puede emitir luego en Ventas.
         document.getElementById('posComprobanteHint').hidden = this.comprobante() !== 'ticket' ||
             !(typeof FelModule !== 'undefined' && FelModule.activa());
         const received = Number(document.getElementById('posChargeReceived').value);
@@ -874,16 +873,11 @@ const PosModule = {
             }
             receptor = leido.receptor;
         }
-        // Con facturación activa el ticket va a CF, y la SAT no acepta CF de Q2,500 o más.
-        const limite = typeof FelModule !== 'undefined' && FelModule.activa()
+        // La SAT no acepta facturas a CF de Q2,500 o más (el ticket no va a la SAT).
+        const limite = comprobante === 'factura' && typeof FelModule !== 'undefined' && FelModule.activa()
             ? FelModule.errorLimiteCf(receptor?.id, this.totalACobrar()) : '';
         if (limite) {
-            if (comprobante !== 'factura') {
-                document.querySelector('input[name="posComprobante"][value="factura"]').checked = true;
-                this.renderChange();
-            }
-            error.textContent = comprobante === 'factura' ? limite
-                : 'La SAT no acepta facturas a consumidor final de Q2,500.00 o más: escribe el NIT o CUI del cliente en la factura.';
+            error.textContent = limite;
             error.hidden = false;
             document.getElementById('posReceptorId').focus();
             return;
