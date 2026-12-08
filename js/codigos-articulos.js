@@ -14,7 +14,8 @@ const CodigosArticulosModule = {
         searchTerm: '',
         filterSeccion: 'todos',
         filterFamilia: 'todos',
-        selectedArticulo: null
+        selectedArticulo: null,
+        receta: []
     },
 
     // Inicializar
@@ -84,6 +85,27 @@ const CodigosArticulosModule = {
             saveArticuloBtn.addEventListener('click', () => this.saveArticulo());
         }
 
+        document.getElementById('recetaAgregarBtn')?.addEventListener('click', () => this.agregarInsumo());
+        document.getElementById('recetaInsumoBuscar')?.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                this.agregarInsumo();
+            }
+        });
+        document.getElementById('articuloRecetaFilas')?.addEventListener('input', (event) => {
+            const input = event.target.closest('[data-receta-cantidad]');
+            if (!input) return;
+            this.state.receta[Number(input.dataset.recetaCantidad)].cantidad = this.parseDecimal(input.value);
+            this.renderRecetaTotales();
+        });
+        document.getElementById('articuloRecetaFilas')?.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-receta-quitar]');
+            if (!button) return;
+            this.state.receta.splice(Number(button.dataset.recetaQuitar), 1);
+            this.renderReceta();
+        });
+        document.getElementById('articuloEsInsumo')?.addEventListener('change', () => this.renderReceta());
+
         const closeModal = document.querySelector('#articuloModal .close-btn');
         if (closeModal) {
             closeModal.addEventListener('click', () => this.closeArticuloModal());
@@ -112,6 +134,10 @@ const CodigosArticulosModule = {
             descripcion2: articulo.descripcion2 || '',
             fotoVersion: articulo.foto_version || '',
             vendeFraccion: articulo.vende_fraccion === true,
+            esInsumo: articulo.es_insumo === true,
+            // Con receta no lleva existencia propia: se venden las que alcanzan sus insumos.
+            conReceta: Number(articulo.receta_insumos) > 0,
+            recetaAlcanza: Number(articulo.receta_alcanza) || 0,
             activo: articulo.activo !== false
         };
 
@@ -338,7 +364,7 @@ const CodigosArticulosModule = {
     renderResumen() {
         const container = document.getElementById('articulosResumen');
         if (!container) return;
-        const activos = this.state.articulos.filter(a => a.activo);
+        const activos = this.state.articulos.filter(a => a.activo && !a.conReceta);
         // A costo: los artículos sin precio de compra no suman (igual que el Panel).
         const valor = activos.reduce((sum, a) => sum + Math.max(0, a.cantidadDisponible) * (a.precioCompra || 0), 0);
         const agotados = activos.filter(a => a.cantidadDisponible <= 0).length;
@@ -366,6 +392,11 @@ const CodigosArticulosModule = {
         // La unidad solo si tiene letras: un número pegado a la existencia se lee como otra cifra («4 1» → 41).
         const unidad = /[a-záéíóúñ]/i.test(articulo.unidadMedida || '') ? ` ${esc(articulo.unidadMedida)}` : '';
         const stockLabel = stock <= 0 ? 'Agotado' : `${stock.toLocaleString('es-GT')}${unidad}`;
+        // Con receta: para cuántas unidades alcanzan sus insumos.
+        const recetaLabel = articulo.recetaAlcanza > 0 ? `Receta · alcanza ${articulo.recetaAlcanza.toLocaleString('es-GT')}` : 'Receta · sin insumos';
+        const stockCell = articulo.conReceta
+            ? `<span class="stock-pill ${articulo.recetaAlcanza > 0 ? 'is-ok' : 'is-danger'}" title="Al venderlo se descuentan sus insumos">${recetaLabel}</span>`
+            : `<span class="stock-pill ${stockTone}">${stockLabel}</span>`;
         const codigos = [
             articulo.codigoVenta ? `<span title="Código de venta (interno)">${esc(articulo.codigoVenta)}</span>` : '',
             articulo.codigoCompra ? `<span title="Código de compra o de barras">${esc(articulo.codigoCompra)}</span>` : ''
@@ -375,10 +406,10 @@ const CodigosArticulosModule = {
             <tr class="${articulo.activo ? '' : 'is-inactive'}">
                 <td>
                     <button class="cell-link" type="button" onclick="CodigosArticulosModule.viewArticuloDetails('${esc(articulo.id)}')">${esc(articulo.nombre || articulo.concepto)}</button>
-                    <div class="cell-sub mono">${codigos || 'Sin código'}${articulo.activo ? '' : ' <span class="chip">Inactivo</span>'}</div>
+                    <div class="cell-sub mono">${codigos || 'Sin código'}${articulo.esInsumo ? ' <span class="chip">Insumo</span>' : ''}${articulo.activo ? '' : ' <span class="chip">Inactivo</span>'}</div>
                 </td>
                 <td>${clasificacion.length ? `<span class="breadcrumb-text">${clasificacion.map(esc).join('<i class="fas fa-chevron-right" aria-hidden="true"></i>')}</span>` : '<span class="muted">Sin clasificar</span>'}</td>
-                <td class="text-right"><span class="stock-pill ${stockTone}">${stockLabel}</span></td>
+                <td class="text-right">${stockCell}</td>
                 <td class="text-right num">${formatQ(costo)}</td>
                 <td class="text-right num"><strong>${formatQ(precio)}</strong></td>
                 <td class="text-right num ${margen === null ? 'muted' : (margen < 0 ? 'text-danger' : '')}">${margen === null ? '—' : `${margen.toFixed(1)}%`}</td>
@@ -563,7 +594,7 @@ const CodigosArticulosModule = {
         document.getElementById('articuloModalTitle').textContent = articulo ? 'Editar artículo' : 'Nuevo artículo';
         form.querySelectorAll('[aria-invalid]').forEach(input => input.removeAttribute('aria-invalid'));
         form.querySelectorAll('.field-error').forEach(error => error.remove());
-        form.querySelector('details.form-more').open = false;
+        form.querySelectorAll('details.form-more').forEach((details) => { details.open = false; });
 
         this.resetFoto(articulo);
 
@@ -586,6 +617,7 @@ const CodigosArticulosModule = {
             document.getElementById('articuloTipo').value = articulo.tipo;
             document.getElementById('articuloEstado').value = articulo.estado;
             document.getElementById('articuloFraccion').checked = articulo.vendeFraccion;
+            document.getElementById('articuloEsInsumo').checked = articulo.esInsumo;
             document.getElementById('articuloDescripcion').value = articulo.descripcion || '';
         } else {
             this.renderFamiliasForModal();
@@ -605,7 +637,9 @@ const CodigosArticulosModule = {
         const cantidad = document.getElementById('articuloCantidad');
         cantidad.readOnly = sinAjustes;
         cantidad.title = sinAjustes ? 'La existencia se cambia con un ajuste de inventario' : '';
+        this.state.sinAjustes = sinAjustes;
         this.prepararSugerido();
+        await this.cargarReceta(articulo);
 
         modal.style.display = 'flex';
         document.body.style.overflow = 'hidden';
@@ -613,6 +647,171 @@ const CodigosArticulosModule = {
         if (!articulo) {
             await this.loadNextCodigo();
         }
+    },
+
+    // ---------- Receta ----------
+    // state.receta: [{ insumoId, nombre, codigo, unidad, cantidad, costoUnitario, vendeFraccion }]
+
+    async cargarReceta(articulo) {
+        this.state.receta = [];
+        this.state.recetaOriginal = '[]';
+        this.renderInsumosDisponibles(articulo);
+        if (articulo?.conReceta) {
+            try {
+                const response = await fetch(`${authManager.apiBaseUrl}/api/codigos-articulos/${encodeURIComponent(articulo.id)}/receta`);
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.error || `Error ${response.status}`);
+                this.state.receta = data.receta.insumos.map((insumo) => ({ ...insumo }));
+                document.getElementById('articuloReceta').open = true;
+            } catch (error) {
+                this.showNotification(`No se pudo cargar la receta. ${friendlyError(error)}`, 'error');
+            }
+        }
+        this.state.recetaOriginal = this.recetaFirma();
+        this.renderReceta();
+    },
+
+    recetaFirma() {
+        return JSON.stringify((this.state.receta || []).map((linea) => [linea.insumoId, linea.cantidad]));
+    },
+
+    // Insumos que se pueden agregar: cualquier artículo sin receta propia, primero los marcados como insumo.
+    renderInsumosDisponibles(articulo) {
+        this.state.insumosDisponibles = this.state.articulos
+            .filter((a) => a.activo && !a.conReceta && String(a.id) !== String(articulo?.id || ''))
+            .sort((a, b) => Number(b.esInsumo) - Number(a.esInsumo) || a.nombre.localeCompare(b.nombre, 'es'));
+        document.getElementById('recetaInsumosLista').innerHTML = this.state.insumosDisponibles
+            .map((a) => `<option value="${this.escapeHtml(this.etiquetaInsumo(a))}"></option>`).join('');
+    },
+
+    etiquetaInsumo(articulo) {
+        return `${articulo.nombre}${articulo.codigoVenta ? ` · ${articulo.codigoVenta}` : ''}`;
+    },
+
+    agregarInsumo() {
+        const input = document.getElementById('recetaInsumoBuscar');
+        const texto = input.value.trim().toLowerCase();
+        if (!texto) return input.focus();
+        const lista = this.state.insumosDisponibles || [];
+        const insumo = lista.find((a) => this.etiquetaInsumo(a).toLowerCase() === texto)
+            || lista.find((a) => a.codigoVenta.toLowerCase() === texto)
+            || (lista.filter((a) => a.nombre.toLowerCase().includes(texto)).length === 1
+                ? lista.find((a) => a.nombre.toLowerCase().includes(texto)) : null);
+        if (!insumo) {
+            this.showNotification('Elige el insumo de la lista (escribe parte del nombre y selecciónalo). Si no existe, créalo primero como artículo con «Es insumo».', 'warning');
+            return input.focus();
+        }
+        if (this.state.receta.some((linea) => linea.insumoId === insumo.id)) {
+            this.showNotification(`«${insumo.nombre}» ya está en la receta: cambia su cantidad.`, 'warning');
+            return;
+        }
+        this.state.receta.push({
+            insumoId: insumo.id,
+            nombre: insumo.nombre,
+            codigo: insumo.codigoVenta,
+            unidad: insumo.unidadMedida,
+            cantidad: 1,
+            costoUnitario: insumo.precioCompra || 0,
+            vendeFraccion: insumo.vendeFraccion
+        });
+        input.value = '';
+        this.renderReceta();
+        document.querySelector(`[data-receta-cantidad="${this.state.receta.length - 1}"]`)?.select();
+    },
+
+    renderReceta() {
+        const esInsumo = document.getElementById('articuloEsInsumo').checked;
+        const seccion = document.getElementById('articuloReceta');
+        // Un insumo no lleva receta (no hay recetas dentro de recetas).
+        seccion.hidden = esInsumo && !this.state.receta.length;
+        const filas = document.getElementById('articuloRecetaFilas');
+        document.getElementById('articuloRecetaTabla').hidden = !this.state.receta.length;
+        filas.innerHTML = this.state.receta.map((linea, index) => `<tr>
+            <td>${this.escapeHtml(linea.nombre)}<small class="cell-sub mono">${this.escapeHtml(linea.codigo || '')}</small></td>
+            <td class="text-right">
+                <div class="articulo-receta-cantidad">
+                    <label class="sr-only" for="recetaCantidad-${index}">Cantidad de ${this.escapeHtml(linea.nombre)}</label>
+                    <input id="recetaCantidad-${index}" class="form-input" type="text" inputmode="decimal" autocomplete="off" value="${Number.isFinite(linea.cantidad) ? linea.cantidad : ''}" data-receta-cantidad="${index}">
+                    <span>${this.escapeHtml(linea.unidad || (linea.vendeFraccion ? '' : 'unid.'))}</span>
+                </div>
+            </td>
+            <td class="text-right num" data-receta-costo="${index}"></td>
+            <td class="text-right"><button type="button" class="icon-btn is-danger" title="Quitar" aria-label="Quitar ${this.escapeHtml(linea.nombre)}" data-receta-quitar="${index}"><i class="fas fa-xmark" aria-hidden="true"></i></button></td>
+        </tr>`).join('');
+        this.renderRecetaTotales();
+    },
+
+    renderRecetaTotales() {
+        const receta = this.state.receta;
+        let total = 0;
+        receta.forEach((linea, index) => {
+            const costo = Number.isFinite(linea.cantidad) ? linea.cantidad * (linea.costoUnitario || 0) : 0;
+            total += costo;
+            const celda = document.querySelector(`[data-receta-costo="${index}"]`);
+            if (celda) celda.textContent = linea.costoUnitario ? formatQ(costo) : 'Sin costo';
+        });
+        total = Math.round(total * 100) / 100;
+        const conReceta = receta.length > 0;
+        document.getElementById('articuloRecetaResumen').textContent = conReceta
+            ? `· ${receta.length} ${receta.length === 1 ? 'insumo' : 'insumos'}, cuesta ${formatQ(total)}`
+            : '· sin receta (descuenta su propia existencia)';
+        const sinCosto = receta.filter((linea) => !linea.costoUnitario).map((linea) => linea.nombre);
+        document.getElementById('articuloRecetaCosto').textContent = conReceta
+            ? `Costo de preparar una unidad: ${formatQ(total)}.${sinCosto.length ? ` Sin precio de compra: ${sinCosto.join(', ')} (regístralo en el insumo o con una compra).` : ''}`
+            : '';
+
+        // Con receta: el costo es el de la receta y no lleva existencia propia.
+        const precioCompra = document.getElementById('precioCompra');
+        const cantidad = document.getElementById('articuloCantidad');
+        precioCompra.readOnly = conReceta;
+        precioCompra.title = conReceta ? 'Es el costo de la receta' : '';
+        if (conReceta) precioCompra.value = total.toFixed(2);
+        cantidad.disabled = conReceta;
+        if (conReceta) cantidad.value = '';
+        cantidad.placeholder = conReceta ? 'No aplica: se descuentan los insumos' : 'Ej: 10';
+        document.getElementById('articuloCantidadAyuda').textContent = conReceta
+            ? 'Con receta no lleva existencia propia: al venderlo se descuentan sus insumos.'
+            : 'Sin existencia no podrás venderlo. Escribe 0 si aún no tienes unidades.';
+        if (!conReceta && cantidad.value === '' && this.state.selectedArticulo) {
+            cantidad.value = this.state.selectedArticulo.cantidadDisponible;
+        }
+        this.updateSugerido();
+    },
+
+    // Devuelve la receta para guardar o null si hay errores (ya marcados en pantalla).
+    leerReceta() {
+        for (const [index, linea] of this.state.receta.entries()) {
+            const input = document.getElementById(`recetaCantidad-${index}`);
+            const valida = Number.isFinite(linea.cantidad) && linea.cantidad > 0
+                && Math.abs(Math.round(linea.cantidad * 1000) - linea.cantidad * 1000) < 1e-6;
+            const mensaje = !valida ? 'Escribe una cantidad mayor que 0, con hasta 3 decimales.'
+                : !linea.vendeFraccion && !Number.isInteger(linea.cantidad)
+                    ? `«${linea.nombre}» se cuenta por unidades enteras. Para usar decimales, márcalo como «Se vende por fracción» (kilo, litro).`
+                    : '';
+            if (mensaje) {
+                document.getElementById('articuloReceta').open = true;
+                input.setAttribute('aria-invalid', 'true');
+                input.focus();
+                this.showNotification(mensaje, 'warning');
+                return null;
+            }
+        }
+        if (this.state.receta.length && document.getElementById('articuloEsInsumo').checked) {
+            this.showNotification('Un insumo no lleva receta: quita los insumos de la receta o desmarca «Es insumo».', 'warning');
+            return null;
+        }
+        return this.state.receta.map((linea) => ({ insumoId: linea.insumoId, cantidad: linea.cantidad }));
+    },
+
+    async guardarReceta(articuloId, insumos) {
+        const response = await fetch(`${authManager.apiBaseUrl}/api/codigos-articulos/${encodeURIComponent(articuloId)}/receta`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ insumos })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Error ${response.status}`);
+        return data;
     },
 
     // ---------- Precio sugerido ----------
@@ -837,14 +1036,19 @@ const CodigosArticulosModule = {
         values.margen = margenTexto ? this.parseDecimal(margenTexto) : null;
         fields.margen = document.getElementById('articuloMargen');
         check('margen', Number.isNaN(values.margen) || values.margen < 0 || values.margen > 1000, 'Escribe un margen entre 0 y 1000, o déjalo vacío.');
-        check('cantidad', Number.isNaN(values.cantidad), 'Escribe cuántas unidades tienes hoy (0 si no tienes).');
-        check('cantidad', values.cantidad < 0, 'La existencia no puede ser negativa.');
-        if (document.getElementById('articuloFraccion').checked) {
-            check('cantidad', Math.abs(Math.round(values.cantidad * 1000) - values.cantidad * 1000) > 1e-6, 'La existencia admite hasta 3 decimales, por ejemplo 12.5.');
+        // Con receta no lleva existencia propia: no se valida ni se envía.
+        if (this.state.receta?.length) {
+            values.cantidad = null;
         } else {
-            check('cantidad', !Number.isInteger(values.cantidad), 'La existencia debe ser un número entero. Si lo vendes por libra u otra medida, marca «Se vende por fracción».');
+            check('cantidad', Number.isNaN(values.cantidad), 'Escribe cuántas unidades tienes hoy (0 si no tienes).');
+            check('cantidad', values.cantidad < 0, 'La existencia no puede ser negativa.');
+            if (document.getElementById('articuloFraccion').checked) {
+                check('cantidad', Math.abs(Math.round(values.cantidad * 1000) - values.cantidad * 1000) > 1e-6, 'La existencia admite hasta 3 decimales, por ejemplo 12.5.');
+            } else {
+                check('cantidad', !Number.isInteger(values.cantidad), 'La existencia debe ser un número entero. Si lo vendes por libra u otra medida, marca «Se vende por fracción».');
+            }
+            check('cantidad', values.cantidad > 2147483647, 'La existencia es demasiado grande.');
         }
-        check('cantidad', values.cantidad > 2147483647, 'La existencia es demasiado grande.');
 
         if (!errors.length) return values;
         const campo = (key) => (key === 'nombre' ? document.getElementById('articuloNombre')
@@ -876,6 +1080,10 @@ const CodigosArticulosModule = {
             return;
         }
         const { precioVenta, precioCompra, cantidad, margen } = numbers;
+        const receta = this.leerReceta();
+        if (!receta) return;
+        const recetaCambio = this.recetaFirma() !== this.state.recetaOriginal;
+        const conReceta = receta.length > 0;
 
         const saveButton = document.getElementById('saveArticuloBtn');
         this.state.saving = true;
@@ -892,14 +1100,16 @@ const CodigosArticulosModule = {
                 precio_unitario: precioVenta,
                 precio_costo: precioCompra,
                 margen,
-                cantidad_disponible: cantidad,
+                // Con receta la existencia sale de los insumos; un artículo nuevo arranca en 0.
+                cantidad_disponible: conReceta ? (id ? undefined : 0) : cantidad,
                 unidad_medida: unidadMedida || null,
                 codigo_barras: codigoCompra || null,
                 codigo_alternativo: this.state.selectedArticulo?.codigoAlternativo || null,
                 descripcion2: concepto || null,
                 tipo: tipo || 'producto',
                 activo: estado !== 'inactivo',
-                vende_fraccion: document.getElementById('articuloFraccion').checked
+                vende_fraccion: document.getElementById('articuloFraccion').checked,
+                es_insumo: document.getElementById('articuloEsInsumo').checked
             };
             if (this.state.fotoPendiente !== undefined) apiData.foto = this.state.fotoPendiente;
 
@@ -920,10 +1130,27 @@ const CodigosArticulosModule = {
                 throw new Error(errorData.error || `Error ${response.status}`);
             }
 
-            await response.json();
+            const guardado = await response.json();
+            const articuloId = id || guardado.articulo?.id;
+
+            if (recetaCambio && articuloId) {
+                try {
+                    await this.guardarReceta(articuloId, receta);
+                    this.state.recetaOriginal = this.recetaFirma();
+                } catch (error) {
+                    // El artículo ya quedó guardado: se queda abierto para corregir la receta.
+                    document.getElementById('articuloId').value = articuloId;
+                    document.getElementById('articuloModalTitle').textContent = 'Editar artículo';
+                    this.loadData();
+                    this.showNotification(`El artículo se guardó, pero la receta no: ${friendlyError(error)}`, 'error');
+                    return;
+                }
+            }
 
             const primerArticulo = !id && this.state.articulos.length === 0;
-            if (primerArticulo && cantidad > 0) {
+            if (conReceta) {
+                this.showNotification(`${id ? 'Artículo actualizado' : 'Artículo creado'}: al venderlo se descuentan los ${receta.length} insumos de su receta.`, 'success');
+            } else if (primerArticulo && cantidad > 0) {
                 this.showNotification('Artículo creado. Siguiente paso: registra tu primera venta en Ventas → Nueva venta.', 'success');
             } else if (cantidad === 0) {
                 this.showNotification(`${id ? 'Artículo actualizado' : 'Artículo creado'} con existencia 0: para venderlo, edítalo y escribe cuántas unidades tienes o registra una compra.`, 'warning');

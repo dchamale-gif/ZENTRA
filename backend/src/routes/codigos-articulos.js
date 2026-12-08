@@ -30,6 +30,10 @@ router.delete('/:id/foto', rolePermissionMiddleware(['inventario_edit']), codigo
 // GET - Obtener artículo específico
 router.get('/:id', rolePermissionMiddleware(['inventario_view']), codigosArticulosController.getArticuloById);
 
+// Receta: insumos que se descuentan al vender el artículo (restaurantes, cafeterías).
+router.get('/:id/receta', rolePermissionMiddleware(['inventario_view']), codigosArticulosController.getReceta);
+router.put('/:id/receta', sincronizarTrasMovimiento, rolePermissionMiddleware(['inventario_edit']), codigosArticulosController.setReceta);
+
 // POST - Crear artículo
 router.post('/', sincronizarTrasMovimiento, rolePermissionMiddleware(['inventario_create']), codigosArticulosController.createArticulo);
 

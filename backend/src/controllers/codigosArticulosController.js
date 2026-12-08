@@ -1,12 +1,13 @@
 const pool = require('../db/connection');
 const { LOW_STOCK_THRESHOLD, validateArticleNumbers, dbInputErrorMessage, unidadInvalida } = require('../utils/inventory');
 const { parseFotoBase64, guardarFoto, FOTO_VERSION_COLUMN } = require('../utils/fotos');
+const { RECETA_LATERAL, RECETA_COLUMNS, leerReceta, guardarReceta } = require('../utils/recetas');
 
 const ARTICLE_COLUMNS = `
   id, codigo, nombre_articulo, descripcion, categoria, familia,
   precio_unitario, cantidad_disponible, activo, created_at, updated_at,
   tipo, subfamilia, precio_costo, unidad_medida, codigo_barras,
-  codigo_alternativo, descripcion2, margen, vende_fraccion
+  codigo_alternativo, descripcion2, margen, vende_fraccion, es_insumo
 `;
 
 // Precio de venta cambiado a mano: si el ERP manda los precios, se publica también en la web.
@@ -65,7 +66,7 @@ const getArticulos = async (req, res) => {
   try {
     const { categoria, familia, activo, search } = req.query;
     
-    let query = `SELECT ${ARTICLE_COLUMNS}, ${FOTO_VERSION_COLUMN} FROM codigos_articulos WHERE 1=1`;
+    let query = `SELECT ${ARTICLE_COLUMNS}, ${FOTO_VERSION_COLUMN}, ${RECETA_COLUMNS} FROM codigos_articulos ${RECETA_LATERAL} WHERE 1=1`;
     const params = [];
     let paramIndex = 1;
 
@@ -125,7 +126,7 @@ const getArticuloById = async (req, res) => {
     const { id } = req.params;
 
     const result = await pool.query(
-      `SELECT ${ARTICLE_COLUMNS}, ${FOTO_VERSION_COLUMN} FROM codigos_articulos WHERE id = $1`,
+      `SELECT ${ARTICLE_COLUMNS}, ${FOTO_VERSION_COLUMN}, ${RECETA_COLUMNS} FROM codigos_articulos ${RECETA_LATERAL} WHERE id = $1`,
       [id]
     );
 
@@ -183,6 +184,7 @@ const createArticulo = async (req, res) => {
       foto
     } = req.body;
     const vendeFraccion = req.body.vende_fraccion === true;
+    const esInsumo = req.body.es_insumo === true;
 
     // Validar campos requeridos
     if (!String(nombre_articulo || '').trim()) {
@@ -215,13 +217,13 @@ const createArticulo = async (req, res) => {
     const values = [codigo, nombre_articulo, descripcion || null, categoria || null, familia || null,
       subfamilia || null, precio_unitario ?? 0, precio_costo ?? 0, cantidad_disponible ?? 0,
       unidad_medida || null, codigo_barras || null, codigo_alternativo || null,
-      descripcion2 || null, tipo || 'producto', activo, vendeFraccion];
+      descripcion2 || null, tipo || 'producto', activo, vendeFraccion, esInsumo];
 
     const result = await client.query(
       `INSERT INTO codigos_articulos
        (${requiresManualId ? 'id, ' : ''}codigo, nombre_articulo, descripcion, categoria, familia, subfamilia,
         precio_unitario, precio_costo, cantidad_disponible, unidad_medida,
-        codigo_barras, codigo_alternativo, descripcion2, tipo, activo, vende_fraccion,
+        codigo_barras, codigo_alternativo, descripcion2, tipo, activo, vende_fraccion, es_insumo,
         created_at, updated_at)
        VALUES (${requiresManualId ? '$1, ' : ''}${values.map((_, index) => `$${index + (requiresManualId ? 2 : 1)}`).join(', ')}, NOW(), NOW())
        RETURNING ${ARTICLE_COLUMNS}`,
@@ -333,12 +335,14 @@ const updateArticulo = async (req, res) => {
            tipo = COALESCE($14, tipo),
            activo = COALESCE($15, activo),
            vende_fraccion = $17,
+           es_insumo = COALESCE($18, es_insumo),
            updated_at = NOW()
        WHERE id = $16
       RETURNING ${ARTICLE_COLUMNS}`,
       [codigo, nombre_articulo, descripcion, categoria, familia, subfamilia,
        precio_unitario, precio_costo, cantidad_disponible, unidad_medida,
-       codigo_barras, codigo_alternativo, descripcion2, tipo, activo, id, vendeFraccion]
+       codigo_barras, codigo_alternativo, descripcion2, tipo, activo, id, vendeFraccion,
+       typeof req.body.es_insumo === 'boolean' ? req.body.es_insumo : null]
     );
     await guardarFoto(pool, id, foto);
     await guardarMargen(pool, id, req.body, result.rows[0]);
@@ -484,6 +488,8 @@ const getArticulosStockBajo = async (req, res) => {
     const result = await pool.query(
       `SELECT ${ARTICLE_COLUMNS} FROM codigos_articulos
        WHERE activo = true AND cantidad_disponible <= $1
+         -- Los artículos con receta no llevan existencia propia: avisan sus insumos.
+         AND NOT EXISTS (SELECT 1 FROM articulo_recetas r WHERE r.articulo_id = codigos_articulos.id)
        ORDER BY cantidad_disponible ASC`,
       [LOW_STOCK_THRESHOLD]
     );
@@ -499,7 +505,52 @@ const getArticulosStockBajo = async (req, res) => {
   }
 };
 
+/**
+ * GET /api/codigos-articulos/:id/receta
+ * Insumos de la receta con su costo y para cuántas unidades alcanzan.
+ */
+const getReceta = async (req, res) => {
+  try {
+    const existe = await pool.query('SELECT id FROM codigos_articulos WHERE id = $1', [req.params.id]);
+    if (!existe.rows.length) return res.status(404).json({ error: 'Artículo no encontrado' });
+    res.status(200).json({ success: true, receta: await leerReceta(pool, req.params.id) });
+  } catch (error) {
+    console.error('Error en getReceta:', error);
+    res.status(500).json({ error: 'Error obteniendo la receta' });
+  }
+};
+
+/**
+ * PUT /api/codigos-articulos/:id/receta  { insumos: [{ insumoId, cantidad }] }
+ * Reemplaza la receta; una lista vacía la quita y el artículo vuelve a llevar existencia propia.
+ */
+const setReceta = async (req, res) => {
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const receta = await guardarReceta(client, req.params.id, req.body.insumos);
+    await client.query('COMMIT');
+    res.status(200).json({
+      success: true,
+      receta,
+      message: receta.insumos.length
+        ? `Receta guardada: cuesta Q${receta.costo.toFixed(2)} prepararlo y al venderlo se descuentan sus ${receta.insumos.length} insumos`
+        : 'Receta quitada: el artículo vuelve a descontar su propia existencia'
+    });
+  } catch (error) {
+    if (client) await client.query('ROLLBACK');
+    if (error.expose) return res.status(error.status).json({ error: error.message });
+    console.error('Error en setReceta:', error);
+    res.status(500).json({ error: 'Error guardando la receta' });
+  } finally {
+    if (client) client.release();
+  }
+};
+
 module.exports = {
+  getReceta,
+  setReceta,
   getArticulos,
   getArticuloById,
   getFoto,

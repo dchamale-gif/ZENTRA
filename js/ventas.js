@@ -266,13 +266,15 @@ const VentasModule = {
             this.state.receptores = receptoresResult.value.receptores || [];
         }
         if (articulosResult.status === 'fulfilled') {
-            this.state.articulos = (articulosResult.value.articulos || []).map(articulo => ({
+            // Los insumos se descuentan por receta: no se ofrecen al vender.
+            this.state.articulos = (articulosResult.value.articulos || []).filter(articulo => !articulo.es_insumo).map(articulo => ({
                 id: String(articulo.id),
                 nombre: articulo.nombre_articulo,
                 codigo: articulo.codigo || articulo.codigo_barras || articulo.codigo_alternativo || '',
                 precio: Number(articulo.precio_unitario ?? 0),
                 costo: Number(articulo.precio_costo ?? 0),
-                stock: Number(articulo.cantidad_disponible ?? 0),
+                // Con receta: para cuántas alcanzan sus insumos.
+                stock: Number(articulo.receta_insumos > 0 ? articulo.receta_alcanza ?? 0 : articulo.cantidad_disponible ?? 0),
                 // Por fracción (libra, metro…): la cantidad admite decimales y el precio es por unidad.
                 fraccion: articulo.vende_fraccion === true,
                 unidad: articulo.unidad_medida || '',

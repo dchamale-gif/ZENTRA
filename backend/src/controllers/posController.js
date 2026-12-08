@@ -2,6 +2,7 @@ const pool = require('../db/connection');
 const { generateId } = require('../utils/helpers');
 const { registrarVenta, sendError, httpError } = require('./ventasController');
 const { FOTO_VERSION_COLUMN } = require('../utils/fotos');
+const { RECETA_LATERAL, EXISTENCIA_VENDIBLE } = require('../utils/recetas');
 const { prepararFactura, emitirFactura, facturacionActiva } = require('./felController');
 const { normalizarReceptor, revisarLimiteCf } = require('../utils/fel/identificacion');
 const { cantidadPermitida, mensajeCantidad } = require('../utils/inventory');
@@ -78,10 +79,11 @@ const getCatalogo = async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT id, codigo, nombre_articulo AS nombre, categoria AS seccion, familia, subfamilia,
-              COALESCE(precio_unitario, 0) AS precio, COALESCE(cantidad_disponible, 0) AS stock,
-              vende_fraccion, unidad_medida, ${FOTO_VERSION_COLUMN}
-       FROM codigos_articulos
-       WHERE COALESCE(activo, true) = true
+              COALESCE(precio_unitario, 0) AS precio, ${EXISTENCIA_VENDIBLE} AS stock,
+              receta.insumos > 0 AS con_receta, vende_fraccion, unidad_medida, ${FOTO_VERSION_COLUMN}
+       FROM codigos_articulos ${RECETA_LATERAL}
+       -- Los insumos (café en grano, leche, vasos) se descuentan por receta; no se ofrecen al cobrar.
+       WHERE COALESCE(activo, true) = true AND NOT es_insumo
        ORDER BY categoria NULLS LAST, familia NULLS LAST, nombre_articulo`
     );
     res.status(200).json({ success: true, articulos: result.rows });

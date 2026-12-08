@@ -2485,7 +2485,7 @@
                         <div class="form-group">
                             <label for="articuloCantidad">Existencia: unidades que tienes hoy <span class="required">*</span></label>
                             <input type="text" id="articuloCantidad" class="form-input" inputmode="decimal" autocomplete="off" required placeholder="Ej: 10">
-                            <small>Sin existencia no podrás venderlo. Escribe 0 si aún no tienes unidades.</small>
+                            <small id="articuloCantidadAyuda">Sin existencia no podrás venderlo. Escribe 0 si aún no tienes unidades.</small>
                         </div>
                         <div class="form-group">
                             <label for="articuloUnidadMedida">Unidad de medida</label>
@@ -2496,6 +2496,31 @@
                         <label class="checkbox-line"><input type="checkbox" id="articuloFraccion" aria-describedby="articuloFraccionAyuda"> Se vende por fracción (por libra, metro, litro…)</label>
                         <small id="articuloFraccionAyuda">El precio es por unidad de medida y se puede vender 1.5, 0.25… El cobro es cantidad × precio: 1.5 libras a Q50 = Q75.</small>
                     </div>
+                    <div class="form-group">
+                        <label class="checkbox-line"><input type="checkbox" id="articuloEsInsumo" aria-describedby="articuloEsInsumoAyuda"> Es insumo: se compra y se usa en recetas, pero no se vende</label>
+                        <small id="articuloEsInsumoAyuda">No aparece en el punto de venta ni en Ventas. Por ejemplo: café en grano, leche, vasos, pan.</small>
+                    </div>
+
+                    <details class="form-more articulo-receta" id="articuloReceta">
+                        <summary>Receta <span class="articulo-receta-resumen" id="articuloRecetaResumen"></span></summary>
+                        <p class="form-note">Para bebidas y platillos: cada vez que vendes una unidad se descuentan estos insumos, en la unidad de cada insumo (por ejemplo 0.018 kg de café, 0.25 L de leche y 1 vaso). El artículo no lleva existencia propia y su costo es el de la receta.</p>
+                        <div class="table-responsive">
+                            <table class="data-table articulo-receta-tabla" id="articuloRecetaTabla" hidden>
+                                <thead><tr><th scope="col">Insumo</th><th scope="col" class="text-right">Cantidad por unidad vendida</th><th scope="col" class="text-right">Costo</th><th scope="col"><span class="sr-only">Quitar</span></th></tr></thead>
+                                <tbody id="articuloRecetaFilas"></tbody>
+                            </table>
+                        </div>
+                        <div class="form-group articulo-receta-agregar">
+                            <label for="recetaInsumoBuscar">Agregar insumo</label>
+                            <div class="articulo-receta-agregar-fila">
+                                <input type="text" id="recetaInsumoBuscar" class="form-input" list="recetaInsumosLista" autocomplete="off" placeholder="Escribe el nombre o el código del insumo">
+                                <datalist id="recetaInsumosLista"></datalist>
+                                <button type="button" class="btn btn-secondary btn-sm" id="recetaAgregarBtn"><i class="fas fa-plus" aria-hidden="true"></i> Agregar</button>
+                            </div>
+                            <small>Primero crea los insumos como artículos con «Es insumo» marcado. Para cantidades con decimales, el insumo debe venderse por fracción (kilo, litro).</small>
+                        </div>
+                        <p class="articulo-receta-costo" id="articuloRecetaCosto" aria-live="polite"></p>
+                    </details>
 
                     <details class="form-more">
                         <summary>Más opciones: códigos, clasificación y descripción</summary>

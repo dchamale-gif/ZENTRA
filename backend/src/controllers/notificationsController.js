@@ -25,7 +25,8 @@ const getNotifications = async (req, res) => {
         `SELECT COUNT(*)::int AS total,
                 COUNT(*) FILTER (WHERE cantidad_disponible <= 0)::int AS agotados
          FROM codigos_articulos
-         WHERE activo = true AND cantidad_disponible <= $1`,
+         WHERE activo = true AND cantidad_disponible <= $1
+           AND NOT EXISTS (SELECT 1 FROM articulo_recetas r WHERE r.articulo_id = codigos_articulos.id)`,
         [LOW_STOCK_THRESHOLD]
       ),
       safe(

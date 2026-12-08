@@ -1849,3 +1849,15 @@ tr.is-inactive td { color: var(--text-gray); }
 .suscripcion-cuenta[hidden] { display: none; }
 .suscripcion-acciones { white-space: nowrap; }
 @media (max-width: 700px) { .suscripcion-banner { padding: 10px 16px; } }
+
+/* Receta del artículo (insumos que se descuentan al venderlo) */
+.articulo-receta-resumen { color: var(--text-gray); font-weight: 400; font-size: 13px; }
+.articulo-receta-tabla { margin-bottom: 8px; }
+.articulo-receta-tabla td { vertical-align: middle; }
+.articulo-receta-cantidad { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.articulo-receta-cantidad .form-input { width: 96px; text-align: right; }
+.articulo-receta-cantidad span { min-width: 36px; text-align: left; color: var(--text-gray); font-size: 13px; }
+.articulo-receta-agregar-fila { display: flex; gap: 8px; align-items: center; }
+.articulo-receta-agregar-fila .form-input { flex: 1; }
+.articulo-receta-costo { margin: 4px 0 0; color: var(--text-dark); font-weight: 600; }
+.articulo-receta-costo:empty { display: none; }

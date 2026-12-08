@@ -3,6 +3,7 @@ const authPool = require('../db/authConnection');
 const { dbInputErrorMessage, cantidadPermitida, mensajeCantidad } = require('../utils/inventory');
 const { limitarRango } = require('../utils/rangoConsulta');
 const { registrarMovimientoCaja, anularMovimientosDeVenta } = require('../utils/cajaLedger');
+const { descontarInsumos } = require('../utils/recetas');
 
 const METODOS_CONTADO = ['efectivo', 'tarjeta', 'transferencia'];
 // Venta pagada con varias formas a la vez (por ejemplo, parte en efectivo y el resto con tarjeta).
@@ -275,6 +276,14 @@ const validateAndDiscountStock = async (client, items) => {
     }
     const { stock, nombre, fraccion } = result.rows[0];
     if (!cantidadPermitida(item.cantidad, fraccion)) throw httpError(400, mensajeCantidad(nombre, fraccion));
+    // Con receta, la existencia sale de los insumos (café, leche, vaso) y no del artículo.
+    if (!isMedicine) {
+      const insumos = await descontarInsumos(client, { articuloId: item.conceptoId, nombre, cantidad: item.cantidad });
+      if (insumos) {
+        item.insumos = insumos;
+        continue;
+      }
+    }
     if (Number(stock) < item.cantidad) {
       throw httpError(409, `No hay suficiente existencia de «${nombre}»: hay ${Number(stock) || 0} y quieres vender ${item.cantidad}. Baja la cantidad o registra una compra.`);
     }
@@ -287,11 +296,19 @@ const validateAndDiscountStock = async (client, items) => {
 
 const restoreStock = async (client, ventaId) => {
   const result = await client.query(
-    'SELECT medicina_id, articulo_id, cantidad FROM venta_items WHERE venta_id = $1 FOR UPDATE',
+    'SELECT id, medicina_id, articulo_id, cantidad, descargo_receta FROM venta_items WHERE venta_id = $1 FOR UPDATE',
     [ventaId]
   );
   for (const item of result.rows) {
-    if (item.medicina_id) {
+    if (item.descargo_receta) {
+      // Se devuelve lo que se descontó al vender, aunque la receta haya cambiado después.
+      await client.query(
+        `UPDATE codigos_articulos a SET cantidad_disponible = COALESCE(a.cantidad_disponible, 0) + d.cantidad, updated_at = NOW()
+         FROM (SELECT insumo_id, SUM(cantidad)::float8 AS cantidad FROM venta_item_insumos WHERE venta_item_id = $1 GROUP BY insumo_id) d
+         WHERE a.id = d.insumo_id`,
+        [item.id]
+      );
+    } else if (item.medicina_id) {
       await client.query(
         'UPDATE medicinas SET cantidad = cantidad + $1, updated_at = NOW() WHERE id = $2',
         [item.cantidad, item.medicina_id]
@@ -310,12 +327,18 @@ const insertItems = async (client, ventaId, items) => {
     const itemId = `VI-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
     await client.query(
       `INSERT INTO venta_items
-       (id, venta_id, medicina_id, articulo_id, cantidad, precio_unitario, descuento, descuento_general, subtotal)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+       (id, venta_id, medicina_id, articulo_id, cantidad, precio_unitario, descuento, descuento_general, subtotal, descargo_receta)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
       [itemId, ventaId, item.tipo === 'medicina' ? item.conceptoId : null,
         item.tipo === 'articulo' ? item.conceptoId : null, item.cantidad,
-        item.precioUnitario, item.descuento || 0, item.descuentoGeneral || 0, item.subtotal]
+        item.precioUnitario, item.descuento || 0, item.descuentoGeneral || 0, item.subtotal, Boolean(item.insumos)]
     );
+    for (const insumo of item.insumos || []) {
+      await client.query(
+        'INSERT INTO venta_item_insumos (venta_item_id, insumo_id, cantidad, costo_unitario) VALUES ($1, $2, $3, $4)',
+        [itemId, insumo.insumoId, insumo.cantidad, insumo.costoUnitario]
+      );
+    }
   }
 };
 
