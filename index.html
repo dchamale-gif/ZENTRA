@@ -2502,24 +2502,32 @@
                     </div>
 
                     <details class="form-more articulo-receta" id="articuloReceta">
-                        <summary>Receta <span class="articulo-receta-resumen" id="articuloRecetaResumen"></span></summary>
-                        <p class="form-note">Para bebidas y platillos: cada vez que vendes una unidad se descuentan estos insumos, en la unidad de cada insumo (por ejemplo 0.018 kg de café, 0.25 L de leche y 1 vaso). El artículo no lleva existencia propia y su costo es el de la receta.</p>
-                        <div class="table-responsive">
-                            <table class="data-table articulo-receta-tabla" id="articuloRecetaTabla" hidden>
-                                <thead><tr><th scope="col">Insumo</th><th scope="col" class="text-right">Cantidad por unidad vendida</th><th scope="col" class="text-right">Costo</th><th scope="col"><span class="sr-only">Quitar</span></th></tr></thead>
-                                <tbody id="articuloRecetaFilas"></tbody>
-                            </table>
-                        </div>
-                        <div class="form-group articulo-receta-agregar">
-                            <label for="recetaInsumoBuscar">Agregar insumo</label>
-                            <div class="articulo-receta-agregar-fila">
-                                <input type="text" id="recetaInsumoBuscar" class="form-input" list="recetaInsumosLista" autocomplete="off" placeholder="Escribe el nombre o el código del insumo">
-                                <datalist id="recetaInsumosLista"></datalist>
-                                <button type="button" class="btn btn-secondary btn-sm" id="recetaAgregarBtn"><i class="fas fa-plus" aria-hidden="true"></i> Agregar</button>
+                        <summary>
+                            <span class="receta-summary-icono" aria-hidden="true"><i class="fas fa-mug-hot"></i></span>
+                            <span class="receta-summary-texto">
+                                <span>Receta</span>
+                                <span class="articulo-receta-resumen" id="articuloRecetaResumen"></span>
+                            </span>
+                        </summary>
+                        <p class="form-note">Arma lo que lleva <strong>una unidad</strong>. Cada vez que la vendes se descuentan estos ingredientes de tu inventario, y su costo pasa a ser el costo del artículo.</p>
+
+                        <div class="receta-agregar">
+                            <label for="recetaInsumoBuscar">Agrega ingredientes</label>
+                            <div class="receta-buscar">
+                                <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+                                <input type="search" id="recetaInsumoBuscar" class="form-input" autocomplete="off" placeholder="Busca café, leche, vaso…" aria-describedby="recetaBuscarAyuda" aria-controls="recetaInsumosSugeridos">
                             </div>
-                            <small>Primero crea los insumos como artículos con «Es insumo» marcado. Para cantidades con decimales, el insumo debe venderse por fracción (kilo, litro).</small>
+                            <small id="recetaBuscarAyuda">Toca un insumo para agregarlo, o escribe y presiona Enter.</small>
+                            <div class="receta-sugeridos" id="recetaInsumosSugeridos" aria-label="Insumos disponibles"></div>
                         </div>
-                        <p class="articulo-receta-costo" id="articuloRecetaCosto" aria-live="polite"></p>
+
+                        <ol class="receta-lineas" id="articuloRecetaFilas" aria-label="Ingredientes de la receta"></ol>
+                        <div class="receta-vacia" id="articuloRecetaVacia">
+                            <i class="fas fa-blender" aria-hidden="true"></i>
+                            <p><strong>Aún no lleva ingredientes</strong>Sin receta, al venderlo se descuenta su propia existencia.</p>
+                        </div>
+
+                        <div class="receta-resultado" id="articuloRecetaCosto" aria-live="polite" hidden></div>
                     </details>
 
                     <details class="form-more">

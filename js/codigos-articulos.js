@@ -85,26 +85,67 @@ const CodigosArticulosModule = {
             saveArticuloBtn.addEventListener('click', () => this.saveArticulo());
         }
 
-        document.getElementById('recetaAgregarBtn')?.addEventListener('click', () => this.agregarInsumo());
-        document.getElementById('recetaInsumoBuscar')?.addEventListener('keydown', (event) => {
+        const buscarInsumo = document.getElementById('recetaInsumoBuscar');
+        buscarInsumo?.addEventListener('input', () => this.renderSugeridos());
+        buscarInsumo?.addEventListener('keydown', (event) => {
             if (event.key === 'Enter') {
                 event.preventDefault();
-                this.agregarInsumo();
+                const primero = document.querySelector('#recetaInsumosSugeridos [data-insumo-id]');
+                if (primero) this.agregarInsumo(primero.dataset.insumoId);
+                else if (buscarInsumo.value.trim()) this.showNotification('Ningún insumo coincide. Créalo primero como artículo con «Es insumo» marcado.', 'warning');
+            } else if (event.key === 'Escape' && buscarInsumo.value) {
+                event.preventDefault();
+                event.stopPropagation();
+                buscarInsumo.value = '';
+                this.renderSugeridos();
             }
         });
-        document.getElementById('articuloRecetaFilas')?.addEventListener('input', (event) => {
+        document.getElementById('recetaInsumosSugeridos')?.addEventListener('click', (event) => {
+            const chip = event.target.closest('[data-insumo-id]');
+            if (chip) this.agregarInsumo(chip.dataset.insumoId);
+        });
+        const filasReceta = document.getElementById('articuloRecetaFilas');
+        filasReceta?.addEventListener('input', (event) => {
             const input = event.target.closest('[data-receta-cantidad]');
             if (!input) return;
-            this.state.receta[Number(input.dataset.recetaCantidad)].cantidad = this.parseDecimal(input.value);
+            const linea = this.state.receta[Number(input.dataset.recetaCantidad)];
+            linea.cantidad = this.parseCantidadReceta(input.value, linea);
+            input.removeAttribute('aria-invalid');
             this.renderRecetaTotales();
         });
-        document.getElementById('articuloRecetaFilas')?.addEventListener('click', (event) => {
-            const button = event.target.closest('[data-receta-quitar]');
-            if (!button) return;
-            this.state.receta.splice(Number(button.dataset.recetaQuitar), 1);
+        // Al salir del campo, «18 g» queda escrito como 0.018 (en la unidad del insumo).
+        filasReceta?.addEventListener('change', (event) => {
+            const input = event.target.closest('[data-receta-cantidad]');
+            const linea = input && this.state.receta[Number(input.dataset.recetaCantidad)];
+            if (linea && Number.isFinite(linea.cantidad)) input.value = linea.cantidad;
+        });
+        filasReceta?.addEventListener('click', (event) => {
+            const paso = event.target.closest('[data-receta-paso]');
+            if (paso) {
+                const index = Number(paso.dataset.recetaIndex);
+                const linea = this.state.receta[index];
+                const actual = Number.isFinite(linea.cantidad) ? linea.cantidad : 0;
+                linea.cantidad = Math.max(1, Math.round(actual) + Number(paso.dataset.recetaPaso));
+                const input = document.getElementById(`recetaCantidad-${index}`);
+                input.value = linea.cantidad;
+                input.removeAttribute('aria-invalid');
+                this.renderRecetaTotales();
+                return;
+            }
+            const quitar = event.target.closest('[data-receta-quitar]');
+            if (!quitar) return;
+            const index = Number(quitar.dataset.recetaQuitar);
+            this.state.receta.splice(index, 1);
             this.renderReceta();
+            // El foco sigue en la receta: el siguiente ingrediente o el buscador.
+            const siguiente = document.querySelector(`[data-receta-quitar="${Math.min(index, this.state.receta.length - 1)}"]`);
+            (siguiente || document.getElementById('recetaInsumoBuscar')).focus();
         });
         document.getElementById('articuloEsInsumo')?.addEventListener('change', () => this.renderReceta());
+        // La ganancia de la receta depende del precio de venta.
+        document.getElementById('precioVenta')?.addEventListener('input', () => {
+            if (this.state.receta?.length) this.renderRecetaTotales();
+        });
 
         const closeModal = document.querySelector('#articuloModal .close-btn');
         if (closeModal) {
@@ -680,85 +721,192 @@ const CodigosArticulosModule = {
         this.state.insumosDisponibles = this.state.articulos
             .filter((a) => a.activo && !a.conReceta && String(a.id) !== String(articulo?.id || ''))
             .sort((a, b) => Number(b.esInsumo) - Number(a.esInsumo) || a.nombre.localeCompare(b.nombre, 'es'));
-        document.getElementById('recetaInsumosLista').innerHTML = this.state.insumosDisponibles
-            .map((a) => `<option value="${this.escapeHtml(this.etiquetaInsumo(a))}"></option>`).join('');
+        document.getElementById('recetaInsumoBuscar').value = '';
     },
 
-    etiquetaInsumo(articulo) {
-        return `${articulo.nombre}${articulo.codigoVenta ? ` · ${articulo.codigoVenta}` : ''}`;
+    // Un color por ingrediente: el mismo en su círculo, en su barra y en la barra del costo total.
+    RECETA_COLORES: ['#2563eb', '#0d9488', '#d97706', '#db2777', '#7c3aed', '#65a30d', '#0891b2', '#ea580c'],
+
+    colorReceta(index) {
+        return this.RECETA_COLORES[index % this.RECETA_COLORES.length];
     },
 
-    agregarInsumo() {
-        const input = document.getElementById('recetaInsumoBuscar');
-        const texto = input.value.trim().toLowerCase();
-        if (!texto) return input.focus();
-        const lista = this.state.insumosDisponibles || [];
-        const insumo = lista.find((a) => this.etiquetaInsumo(a).toLowerCase() === texto)
-            || lista.find((a) => a.codigoVenta.toLowerCase() === texto)
-            || (lista.filter((a) => a.nombre.toLowerCase().includes(texto)).length === 1
-                ? lista.find((a) => a.nombre.toLowerCase().includes(texto)) : null);
-        if (!insumo) {
-            this.showNotification('Elige el insumo de la lista (escribe parte del nombre y selecciónalo). Si no existe, créalo primero como artículo con «Es insumo».', 'warning');
-            return input.focus();
-        }
-        if (this.state.receta.some((linea) => linea.insumoId === insumo.id)) {
-            this.showNotification(`«${insumo.nombre}» ya está en la receta: cambia su cantidad.`, 'warning');
+    sinAcentos(texto) {
+        return String(texto || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    },
+
+    formatCantidad(valor) {
+        return Number(valor || 0).toLocaleString('es-GT', { maximumFractionDigits: 3 });
+    },
+
+    // Unidad chica para escribir y leer cantidades de insumos a granel: 0.018 kg = 18 g.
+    unidadMenor(unidad) {
+        const u = this.sinAcentos(unidad).replace(/\.$/, '').trim();
+        if (/^(kg|kgs|kilo|kilos|kilogramo|kilogramos)$/.test(u)) return { nombre: 'g', alias: ['g', 'gr', 'grs', 'gramo', 'gramos'], factor: 1000 };
+        if (/^(l|lt|lts|litro|litros)$/.test(u)) return { nombre: 'ml', alias: ['ml', 'mililitro', 'mililitros'], factor: 1000 };
+        if (/^(lb|lbs|libra|libras)$/.test(u)) return { nombre: 'oz', alias: ['oz', 'onza', 'onzas'], factor: 16 };
+        return null;
+    },
+
+    // Acepta «0.018», «0,25» o, si el insumo va en kg, L o lb, «18 g», «250 ml», «2 oz».
+    parseCantidadReceta(texto, linea) {
+        const limpio = this.sinAcentos(texto).trim();
+        const partes = limpio.match(/^([\d.,]+)\s*([a-z]*)\.?$/);
+        if (!partes) return NaN;
+        const numero = this.parseDecimal(partes[1]);
+        const sufijo = partes[2];
+        if (!sufijo) return numero;
+        const menor = this.unidadMenor(linea.unidad);
+        if (menor?.alias.includes(sufijo)) return Math.round(numero / menor.factor * 1000) / 1000;
+        const propia = this.sinAcentos(linea.unidad).replace(/\.$/, '');
+        return propia && (propia === sufijo || propia.startsWith(sufijo)) ? numero : NaN;
+    },
+
+    renderSugeridos() {
+        const contenedor = document.getElementById('recetaInsumosSugeridos');
+        const texto = this.sinAcentos(document.getElementById('recetaInsumoBuscar').value.trim());
+        const todos = this.state.insumosDisponibles || [];
+        if (!todos.length) {
+            contenedor.innerHTML = '<p class="receta-sugeridos-nota"><i class="fas fa-circle-info" aria-hidden="true"></i> Aún no tienes insumos. Crea café, leche, vasos… como artículos con «Es insumo» marcado y vuelve aquí.</p>';
             return;
         }
+        const usados = new Set(this.state.receta.map((linea) => String(linea.insumoId)));
+        const libres = todos.filter((a) => !usados.has(String(a.id)));
+        const coinciden = texto
+            ? libres.filter((a) => this.sinAcentos(a.nombre).includes(texto) || this.sinAcentos(a.codigoVenta).includes(texto))
+            : libres.filter((a) => a.esInsumo);
+        if (!coinciden.length) {
+            contenedor.innerHTML = texto
+                ? `<p class="receta-sugeridos-nota">Ningún insumo coincide con «${this.escapeHtml(texto)}». Si no existe, créalo primero como artículo con «Es insumo».</p>`
+                : `<p class="receta-sugeridos-nota">${libres.length ? 'Escribe para buscar entre tus artículos.' : 'Ya agregaste todos tus insumos.'}</p>`;
+            return;
+        }
+        const LIMITE = 12;
+        contenedor.innerHTML = coinciden.slice(0, LIMITE).map((a) => {
+            const agotado = a.cantidadDisponible <= 0;
+            const unidad = a.unidadMedida ? ` ${a.unidadMedida}` : '';
+            return `<button type="button" class="receta-chip${agotado ? ' is-agotado' : ''}" data-insumo-id="${this.escapeHtml(String(a.id))}"
+                aria-label="Agregar ${this.escapeHtml(a.nombre)} (hay ${this.formatCantidad(a.cantidadDisponible)}${this.escapeHtml(unidad)})">
+                <i class="fas fa-plus" aria-hidden="true"></i>
+                <span>${this.escapeHtml(a.nombre)}</span>
+                <small>${agotado ? 'agotado' : `${this.formatCantidad(a.cantidadDisponible)}${this.escapeHtml(unidad)}`}</small>
+            </button>`;
+        }).join('') + (coinciden.length > LIMITE
+            ? `<span class="receta-sugeridos-mas">y ${coinciden.length - LIMITE} más: sigue escribiendo</span>`
+            : '');
+    },
+
+    agregarInsumo(insumoId) {
+        const insumo = (this.state.insumosDisponibles || []).find((a) => String(a.id) === String(insumoId));
+        if (!insumo || this.state.receta.some((linea) => String(linea.insumoId) === String(insumo.id))) return;
         this.state.receta.push({
             insumoId: insumo.id,
             nombre: insumo.nombre,
             codigo: insumo.codigoVenta,
             unidad: insumo.unidadMedida,
-            cantidad: 1,
+            cantidad: insumo.vendeFraccion ? NaN : 1,
             costoUnitario: insumo.precioCompra || 0,
+            existencia: insumo.cantidadDisponible,
             vendeFraccion: insumo.vendeFraccion
         });
-        input.value = '';
+        this.state.recetaNueva = String(insumo.id);
+        document.getElementById('recetaInsumoBuscar').value = '';
         this.renderReceta();
-        document.querySelector(`[data-receta-cantidad="${this.state.receta.length - 1}"]`)?.select();
+        const input = document.getElementById(`recetaCantidad-${this.state.receta.length - 1}`);
+        input?.focus();
+        input?.select();
     },
 
     renderReceta() {
         const esInsumo = document.getElementById('articuloEsInsumo').checked;
         const seccion = document.getElementById('articuloReceta');
+        const receta = this.state.receta;
         // Un insumo no lleva receta (no hay recetas dentro de recetas).
-        seccion.hidden = esInsumo && !this.state.receta.length;
-        const filas = document.getElementById('articuloRecetaFilas');
-        document.getElementById('articuloRecetaTabla').hidden = !this.state.receta.length;
-        filas.innerHTML = this.state.receta.map((linea, index) => `<tr>
-            <td>${this.escapeHtml(linea.nombre)}<small class="cell-sub mono">${this.escapeHtml(linea.codigo || '')}</small></td>
-            <td class="text-right">
-                <div class="articulo-receta-cantidad">
-                    <label class="sr-only" for="recetaCantidad-${index}">Cantidad de ${this.escapeHtml(linea.nombre)}</label>
-                    <input id="recetaCantidad-${index}" class="form-input" type="text" inputmode="decimal" autocomplete="off" value="${Number.isFinite(linea.cantidad) ? linea.cantidad : ''}" data-receta-cantidad="${index}">
-                    <span>${this.escapeHtml(linea.unidad || (linea.vendeFraccion ? '' : 'unid.'))}</span>
+        seccion.hidden = esInsumo && !receta.length;
+        document.getElementById('articuloRecetaVacia').hidden = receta.length > 0;
+        document.getElementById('articuloRecetaFilas').innerHTML = receta.map((linea, index) => {
+            const nombre = this.escapeHtml(linea.nombre);
+            const unidad = linea.unidad || (linea.vendeFraccion ? '' : 'unid.');
+            const menor = linea.vendeFraccion ? this.unidadMenor(linea.unidad) : null;
+            const valor = Number.isFinite(linea.cantidad) ? linea.cantidad : '';
+            const placeholder = menor ? `Ej: 18 ${menor.nombre}` : (linea.vendeFraccion ? 'Ej: 0.25' : '1');
+            const campo = `<label class="sr-only" for="recetaCantidad-${index}">Cantidad de ${nombre} por unidad vendida</label>
+                <input id="recetaCantidad-${index}" class="form-input" type="text" inputmode="decimal" autocomplete="off" value="${valor}" placeholder="${this.escapeHtml(placeholder)}" data-receta-cantidad="${index}">`;
+            const cantidad = linea.vendeFraccion
+                ? campo
+                : `<div class="receta-stepper">
+                    <button type="button" class="receta-paso" data-receta-paso="-1" data-receta-index="${index}" aria-label="Uno menos de ${nombre}"><i class="fas fa-minus" aria-hidden="true"></i></button>
+                    ${campo}
+                    <button type="button" class="receta-paso" data-receta-paso="1" data-receta-index="${index}" aria-label="Uno más de ${nombre}"><i class="fas fa-plus" aria-hidden="true"></i></button>
+                </div>`;
+            const precio = linea.costoUnitario
+                ? `${formatQ(linea.costoUnitario)} / ${this.escapeHtml(linea.unidad || 'unid.')}`
+                : 'Sin precio de compra';
+            const existencia = Number.isFinite(Number(linea.existencia))
+                ? ` · hay ${this.formatCantidad(linea.existencia)}${linea.unidad ? ` ${this.escapeHtml(linea.unidad)}` : ''}`
+                : '';
+            const nueva = this.state.recetaNueva === String(linea.insumoId);
+            return `<li class="receta-linea${nueva ? ' is-nueva' : ''}" style="--receta-color: ${this.colorReceta(index)}">
+                <span class="receta-avatar" aria-hidden="true">${this.escapeHtml((linea.nombre || '?').trim().charAt(0).toUpperCase())}</span>
+                <div class="receta-linea-info">
+                    <span class="receta-linea-nombre">${nombre}</span>
+                    <span class="receta-linea-sub">${precio}${existencia}</span>
+                    <span class="receta-linea-aviso" data-receta-aviso="${index}" hidden></span>
                 </div>
-            </td>
-            <td class="text-right num" data-receta-costo="${index}"></td>
-            <td class="text-right"><button type="button" class="icon-btn is-danger" title="Quitar" aria-label="Quitar ${this.escapeHtml(linea.nombre)}" data-receta-quitar="${index}"><i class="fas fa-xmark" aria-hidden="true"></i></button></td>
-        </tr>`).join('');
+                <div class="receta-cantidad">
+                    <div class="receta-cantidad-campo">${cantidad}<span class="receta-unidad">${this.escapeHtml(unidad)}</span></div>
+                    <small class="receta-conversion" data-receta-conversion="${index}"></small>
+                </div>
+                <div class="receta-linea-costo">
+                    <strong data-receta-costo="${index}"></strong>
+                    <span class="receta-linea-barra" aria-hidden="true"><span data-receta-barra="${index}"></span></span>
+                </div>
+                <button type="button" class="icon-btn is-danger receta-quitar" title="Quitar" aria-label="Quitar ${nombre}" data-receta-quitar="${index}"><i class="fas fa-xmark" aria-hidden="true"></i></button>
+            </li>`;
+        }).join('');
+        this.state.recetaNueva = null;
+        this.renderSugeridos();
         this.renderRecetaTotales();
     },
 
     renderRecetaTotales() {
         const receta = this.state.receta;
-        let total = 0;
-        receta.forEach((linea, index) => {
-            const costo = Number.isFinite(linea.cantidad) ? linea.cantidad * (linea.costoUnitario || 0) : 0;
-            total += costo;
-            const celda = document.querySelector(`[data-receta-costo="${index}"]`);
-            if (celda) celda.textContent = linea.costoUnitario ? formatQ(costo) : 'Sin costo';
-        });
-        total = Math.round(total * 100) / 100;
+        const costos = receta.map((linea) => (Number.isFinite(linea.cantidad) ? linea.cantidad * (linea.costoUnitario || 0) : 0));
+        const total = Math.round(costos.reduce((suma, costo) => suma + costo, 0) * 100) / 100;
         const conReceta = receta.length > 0;
+
+        receta.forEach((linea, index) => {
+            const valida = Number.isFinite(linea.cantidad) && linea.cantidad > 0;
+            const celda = document.querySelector(`[data-receta-costo="${index}"]`);
+            if (celda) celda.textContent = !linea.costoUnitario ? 'Sin costo' : valida ? formatQ(costos[index]) : '—';
+            const barra = document.querySelector(`[data-receta-barra="${index}"]`);
+            if (barra) barra.style.width = total > 0 ? `${Math.max(2, (costos[index] / total) * 100)}%` : '0%';
+            const menor = linea.vendeFraccion ? this.unidadMenor(linea.unidad) : null;
+            const conversion = document.querySelector(`[data-receta-conversion="${index}"]`);
+            if (conversion) {
+                conversion.textContent = menor && valida
+                    ? `= ${this.formatCantidad(linea.cantidad * menor.factor)} ${menor.nombre}`
+                    : (menor ? `Puedes escribir ${menor.nombre}` : '');
+            }
+            const aviso = document.querySelector(`[data-receta-aviso="${index}"]`);
+            if (aviso) {
+                const existencia = Number(linea.existencia);
+                const mensaje = !valida && document.getElementById(`recetaCantidad-${index}`)?.value.trim()
+                    ? 'Escribe una cantidad mayor que 0'
+                    : valida && !linea.vendeFraccion && !Number.isInteger(linea.cantidad)
+                        ? 'Se cuenta por unidades enteras'
+                        : valida && Number.isFinite(existencia) && existencia < linea.cantidad
+                            ? 'No alcanza para una unidad: registra una compra'
+                            : '';
+                aviso.textContent = mensaje;
+                aviso.hidden = !mensaje;
+            }
+        });
+
         document.getElementById('articuloRecetaResumen').textContent = conReceta
-            ? `· ${receta.length} ${receta.length === 1 ? 'insumo' : 'insumos'}, cuesta ${formatQ(total)}`
-            : '· sin receta (descuenta su propia existencia)';
-        const sinCosto = receta.filter((linea) => !linea.costoUnitario).map((linea) => linea.nombre);
-        document.getElementById('articuloRecetaCosto').textContent = conReceta
-            ? `Costo de preparar una unidad: ${formatQ(total)}.${sinCosto.length ? ` Sin precio de compra: ${sinCosto.join(', ')} (regístralo en el insumo o con una compra).` : ''}`
-            : '';
+            ? `${receta.length} ${receta.length === 1 ? 'ingrediente' : 'ingredientes'} · cuesta ${formatQ(total)}`
+            : 'Opcional · para bebidas y platillos';
+        this.renderRecetaResultado(total, costos);
 
         // Con receta: el costo es el de la receta y no lleva existencia propia.
         const precioCompra = document.getElementById('precioCompra');
@@ -776,6 +924,71 @@ const CodigosArticulosModule = {
             cantidad.value = this.state.selectedArticulo.cantidadDisponible;
         }
         this.updateSugerido();
+    },
+
+    // Tarjeta final: en qué se va el costo, cuánto queda de ganancia y para cuántas alcanza.
+    renderRecetaResultado(total, costos) {
+        const resultado = document.getElementById('articuloRecetaCosto');
+        const receta = this.state.receta;
+        resultado.hidden = !receta.length;
+        if (!receta.length) {
+            resultado.innerHTML = '';
+            return;
+        }
+        const segmentos = total > 0
+            ? receta.map((linea, index) => (costos[index] > 0
+                ? `<span style="width: ${(costos[index] / total) * 100}%; background: ${this.colorReceta(index)}" title="${this.escapeHtml(linea.nombre)}: ${formatQ(costos[index])}"></span>`
+                : '')).join('')
+            : '';
+
+        const venta = this.parseDecimal(document.getElementById('precioVenta').value);
+        let ganancia;
+        if (venta > 0) {
+            const monto = Math.round((venta - total) * 100) / 100;
+            const porcentaje = Math.round((monto / venta) * 100);
+            ganancia = `<div class="receta-metrica ${monto > 0 ? 'is-ok' : 'is-danger'}">
+                <span>Ganancia por unidad</span>
+                <strong>${formatQ(monto)}</strong>
+                <small>${porcentaje} % de ${formatQ(venta)}</small>
+            </div>`;
+        } else {
+            ganancia = `<div class="receta-metrica">
+                <span>Ganancia por unidad</span>
+                <strong>—</strong>
+                <small>Escribe el precio de venta</small>
+            </div>`;
+        }
+
+        // Para cuántas alcanza: la manda el ingrediente que se acaba primero.
+        let alcanza = null;
+        let limita = null;
+        receta.forEach((linea) => {
+            if (!(Number.isFinite(linea.cantidad) && linea.cantidad > 0) || !Number.isFinite(Number(linea.existencia))) return;
+            const unidades = Math.floor(Math.max(Number(linea.existencia), 0) / linea.cantidad + 1e-9);
+            if (alcanza === null || unidades < alcanza) {
+                alcanza = unidades;
+                limita = linea.nombre;
+            }
+        });
+        const alcanzaHtml = `<div class="receta-metrica ${alcanza === 0 ? 'is-danger' : ''}">
+            <span>Con tu inventario alcanza para</span>
+            <strong>${alcanza === null ? '—' : `${alcanza.toLocaleString('es-GT')} ${alcanza === 1 ? 'unidad' : 'unidades'}`}</strong>
+            <small>${limita && receta.length > 1 ? `Se acaba primero: ${this.escapeHtml(limita)}` : (alcanza === null ? 'Escribe las cantidades' : '&nbsp;')}</small>
+        </div>`;
+
+        const sinCosto = receta.filter((linea) => !linea.costoUnitario).map((linea) => this.escapeHtml(linea.nombre));
+        resultado.innerHTML = `
+            <div class="receta-costo-barra" aria-hidden="true">${segmentos}</div>
+            <div class="receta-metricas">
+                <div class="receta-metrica">
+                    <span>Costo por unidad</span>
+                    <strong>${formatQ(total)}</strong>
+                    <small>Es el precio de compra del artículo</small>
+                </div>
+                ${ganancia}
+                ${alcanzaHtml}
+            </div>
+            ${sinCosto.length ? `<p class="receta-resultado-aviso"><i class="fas fa-triangle-exclamation" aria-hidden="true"></i> Sin precio de compra: ${sinCosto.join(', ')}. Regístralo en el insumo o con una compra para que el costo sea real.</p>` : ''}`;
     },
 
     // Devuelve la receta para guardar o null si hay errores (ya marcados en pantalla).

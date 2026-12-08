@@ -1851,13 +1851,133 @@ tr.is-inactive td { color: var(--text-gray); }
 @media (max-width: 700px) { .suscripcion-banner { padding: 10px 16px; } }
 
 /* Receta del artículo (insumos que se descuentan al venderlo) */
-.articulo-receta-resumen { color: var(--text-gray); font-weight: 400; font-size: 13px; }
-.articulo-receta-tabla { margin-bottom: 8px; }
-.articulo-receta-tabla td { vertical-align: middle; }
-.articulo-receta-cantidad { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
-.articulo-receta-cantidad .form-input { width: 96px; text-align: right; }
-.articulo-receta-cantidad span { min-width: 36px; text-align: left; color: var(--text-gray); font-size: 13px; }
-.articulo-receta-agregar-fila { display: flex; gap: 8px; align-items: center; }
-.articulo-receta-agregar-fila .form-input { flex: 1; }
-.articulo-receta-costo { margin: 4px 0 0; color: var(--text-dark); font-weight: 600; }
-.articulo-receta-costo:empty { display: none; }
+.articulo-receta { padding-bottom: 14px; }
+.articulo-receta[open] { border-color: #fcd9b6; background: linear-gradient(180deg, #fffaf5 0, var(--bg-white) 120px); }
+.articulo-receta > summary { min-height: 60px; gap: 12px; }
+.articulo-receta[open] > summary { border-bottom-color: #fde4cc; }
+.receta-summary-icono {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    width: 36px; height: 36px; border-radius: 10px;
+    background: #fff1e6; color: #c2410c; font-size: 16px;
+}
+.receta-summary-texto { display: flex; flex-direction: column; line-height: 1.3; }
+.articulo-receta-resumen { color: var(--text-gray); font-weight: 500; font-size: 13px; }
+
+/* Buscador y chips de insumos */
+.receta-agregar { margin-bottom: 14px; }
+.receta-agregar > label { display: block; margin-bottom: 6px; font-weight: 600; color: var(--text-dark); }
+.receta-buscar { position: relative; }
+.receta-buscar > i { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-gray); font-size: 13px; pointer-events: none; }
+.receta-buscar .form-input { width: 100%; padding-left: 34px; }
+.receta-agregar > small { display: block; margin-top: 4px; color: var(--text-gray); font-size: 12.5px; }
+.receta-sugeridos { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.receta-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    min-height: 34px; padding: 4px 12px 4px 10px;
+    border: 1px solid var(--border-color); border-radius: 999px;
+    background: var(--bg-white); color: var(--text-dark);
+    font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer;
+    transition: var(--transition), transform 120ms ease;
+}
+.receta-chip > i { color: #c2410c; font-size: 11px; }
+.receta-chip > small { color: var(--text-gray); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.receta-chip:hover { border-color: #fdba74; background: #fff7ed; transform: translateY(-1px); }
+.receta-chip:active { transform: translateY(0); }
+.receta-chip:focus-visible { outline: none; box-shadow: var(--ring); }
+.receta-chip.is-agotado > small { color: #b91c1c; }
+.receta-sugeridos-nota { margin: 0; color: var(--text-gray); font-size: 13px; }
+.receta-sugeridos-mas { align-self: center; color: var(--text-gray); font-size: 12.5px; }
+
+/* Ingredientes */
+.receta-lineas { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.receta-linea {
+    display: grid;
+    grid-template-columns: 38px minmax(0, 1fr) auto 96px 36px;
+    align-items: center; gap: 12px;
+    padding: 10px 10px 10px 12px;
+    border: 1px solid var(--border-color); border-left: 3px solid var(--receta-color);
+    border-radius: var(--radius);
+    background: var(--bg-white);
+    box-shadow: var(--shadow);
+}
+.receta-linea.is-nueva { animation: receta-entra 220ms ease-out; }
+@keyframes receta-entra {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: none; }
+}
+.receta-avatar {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 38px; height: 38px; border-radius: 50%;
+    background: color-mix(in srgb, var(--receta-color) 14%, white);
+    color: var(--receta-color); font-weight: 700; font-size: 15px;
+}
+.receta-linea-info { display: flex; flex-direction: column; min-width: 0; }
+.receta-linea-nombre { font-weight: 600; color: var(--text-dark); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.receta-linea-sub { color: var(--text-gray); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.receta-linea-aviso { color: #b45309; font-size: 12.5px; font-weight: 500; }
+.receta-cantidad { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.receta-cantidad-campo { display: flex; align-items: center; gap: 6px; }
+.receta-cantidad-campo .form-input { width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+.receta-unidad { min-width: 34px; color: var(--text-gray); font-size: 13px; }
+.receta-conversion { color: var(--text-gray); font-size: 12px; min-height: 1em; padding-right: 40px; }
+.receta-stepper { display: inline-flex; align-items: center; border: 1px solid var(--border-color); border-radius: var(--radius); overflow: hidden; }
+.receta-stepper .form-input { width: 52px; border: 0; border-radius: 0; text-align: center; box-shadow: none; }
+.receta-paso {
+    width: 32px; height: 36px; border: 0; background: #f8fafc; color: var(--text-body);
+    cursor: pointer; font-size: 11px; transition: var(--transition);
+}
+.receta-paso:hover { background: #fff1e6; color: #c2410c; }
+.receta-paso:focus-visible { outline: none; box-shadow: inset var(--ring); }
+.receta-linea-costo { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.receta-linea-costo strong { color: var(--text-dark); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.receta-linea-barra { width: 100%; height: 4px; border-radius: 999px; background: #f1f5f9; overflow: hidden; }
+.receta-linea-barra > span { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--receta-color); transition: width 200ms ease; }
+.receta-vacia {
+    display: flex; align-items: center; gap: 14px;
+    margin-bottom: 4px; padding: 16px;
+    border: 1px dashed #fdba74; border-radius: var(--radius);
+    background: #fffaf5; color: var(--text-gray);
+}
+.receta-vacia > i { font-size: 22px; color: #fb923c; }
+.receta-vacia p { margin: 0; font-size: 13px; }
+.receta-vacia strong { display: block; color: var(--text-dark); font-size: 14px; }
+
+/* Resultado: costo, ganancia y para cuántas alcanza */
+.receta-resultado { padding: 14px; border-radius: var(--radius); background: #f8fafc; border: 1px solid var(--border-color); }
+.receta-costo-barra { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #e2e8f0; margin-bottom: 14px; }
+.receta-costo-barra > span { height: 100%; transition: width 200ms ease; }
+.receta-costo-barra > span + span { box-shadow: inset 2px 0 0 #f8fafc; }
+.receta-metricas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.receta-metrica {
+    display: flex; flex-direction: column; gap: 2px;
+    padding: 10px 12px; border-radius: var(--radius);
+    background: var(--bg-white); border: 1px solid var(--border-color);
+}
+.receta-metrica > span { color: var(--text-gray); font-size: 12.5px; }
+.receta-metrica > strong { color: var(--text-dark); font-size: 19px; font-variant-numeric: tabular-nums; }
+.receta-metrica > small { color: var(--text-gray); font-size: 12px; }
+.receta-metrica.is-ok > strong { color: #047857; }
+.receta-metrica.is-ok { border-color: #bbf7d0; background: #f0fdf4; }
+.receta-metrica.is-danger > strong { color: #b91c1c; }
+.receta-metrica.is-danger { border-color: #fecaca; background: #fef2f2; }
+.receta-resultado-aviso { margin: 10px 0 0; color: #b45309; font-size: 13px; }
+
+@media (max-width: 640px) {
+    .receta-linea {
+        grid-template-columns: 38px minmax(0, 1fr) auto 36px;
+        grid-template-areas: "avatar info info quitar" "cantidad cantidad costo costo";
+        row-gap: 10px;
+    }
+    .receta-avatar { grid-area: avatar; }
+    .receta-linea-info { grid-area: info; }
+    .receta-quitar { grid-area: quitar; }
+    .receta-cantidad { grid-area: cantidad; align-items: flex-start; }
+    .receta-conversion { padding-right: 0; }
+    .receta-linea-costo { grid-area: costo; min-width: 72px; }
+    .receta-metricas { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .receta-linea.is-nueva { animation: none; }
+    .receta-chip, .receta-linea-barra > span, .receta-costo-barra > span { transition: none; }
+    .receta-chip:hover { transform: none; }
+}
