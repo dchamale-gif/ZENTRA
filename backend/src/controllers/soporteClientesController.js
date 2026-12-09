@@ -160,26 +160,29 @@ const textoOpcional = (value, max) => {
   return texto || null;
 };
 
-// Dirección propia (<subdominio>.botengine-erp.com) de una empresa con ERP.
-const cambiarSubdominio = async (organizationId, valor) => {
+// Dirección propia (<subdominio>.botengine-erp.com) de una empresa con ERP, dentro de la
+// transacción de los datos. Devuelve las direcciones que hay que olvidar al confirmar, o null.
+const cambiarSubdominio = async (db, organizationId, valor) => {
   const sub = normalizarSubdominio(valor);
-  const { rows } = await authPool.query('SELECT subdominio, usa_erp FROM organizations WHERE id = $1', [organizationId]);
+  const { rows } = await db.query('SELECT subdominio, usa_erp FROM organizations WHERE id = $1 FOR UPDATE', [organizationId]);
   if (!rows[0]) throw httpError(404, 'Empresa no encontrada');
-  if (!rows[0].usa_erp || sub === (rows[0].subdominio || '')) return;
+  if (!rows[0].usa_erp || sub === (rows[0].subdominio || '')) return null;
   const error = validarSubdominio(sub);
   if (error) throw httpError(400, error);
+  await db.query('SAVEPOINT subdominio');
   try {
-    await authPool.query('UPDATE organizations SET subdominio = $2, updated_at = NOW() WHERE id = $1', [organizationId, sub]);
+    await db.query('UPDATE organizations SET subdominio = $2, updated_at = NOW() WHERE id = $1', [organizationId, sub]);
   } catch (e) {
+    await db.query('ROLLBACK TO SAVEPOINT subdominio');
     if (e.code === '23505') throw httpError(409, `La dirección ${sub} ya la usa otra empresa`);
     throw e;
   }
-  olvidarSubdominio(rows[0].subdominio);
-  olvidarSubdominio(sub);
+  return [rows[0].subdominio, sub];
 };
 
 // Datos de contacto y cuota mensual de la empresa.
 const actualizarDatos = async (req, res) => {
+  let client;
   try {
     const nombre = String(req.body.nombre || '').trim().slice(0, 150);
     const email = String(req.body.email || '').trim().toLowerCase();
@@ -197,13 +200,18 @@ const actualizarDatos = async (req, res) => {
     const enlace = textoOpcional(req.body.enlacePago, 500);
     if (enlace && !/^https:\/\/[^\s]+$/i.test(enlace)) throw httpError(400, 'El enlace de pago debe empezar con https://');
     const formaPago = ['transferencia', 'tarjeta'].includes(req.body.formaPago) ? req.body.formaPago : null;
-    if (req.body.subdominio !== undefined) await cambiarSubdominio(req.params.id, req.body.subdominio);
-    const { rowCount } = await authPool.query(
+    // Nombre, dirección y demás datos se guardan juntos: si algo falla no queda nada a medias.
+    client = await authPool.connect();
+    await client.query('BEGIN');
+    const subdominios = req.body.subdominio !== undefined
+      ? await cambiarSubdominio(client, req.params.id, req.body.subdominio)
+      : null;
+    const { rowCount } = await client.query(
       `UPDATE organizations
        SET nombre = $1, sector_comercial = $2, email = $3, nit = $4, telefono = $5, direccion = $6,
            cuota_mensual = $7, servicios = $9, periodicidad = $10, mes_cobro_anual = $11, enlace_pago = $12,
-           forma_pago = $13,
-           forma_pago_elegida_en = CASE WHEN forma_pago IS DISTINCT FROM $13 THEN NOW() ELSE forma_pago_elegida_en END,
+           forma_pago = $13::varchar,
+           forma_pago_elegida_en = CASE WHEN forma_pago IS DISTINCT FROM $13::varchar THEN NOW() ELSE forma_pago_elegida_en END,
            updated_at = NOW()
        WHERE id = $8`,
       [nombre, textoOpcional(req.body.sector, 150), email || null, textoOpcional(req.body.nit, 30),
@@ -211,8 +219,16 @@ const actualizarDatos = async (req, res) => {
         textoOpcional(req.body.servicios, 255), periodicidad, mesCobro, enlace, formaPago]
     );
     if (!rowCount) throw httpError(404, 'Empresa no encontrada');
+    await client.query('COMMIT');
+    client.release();
+    client = null;
+    (subdominios || []).forEach((sub) => olvidarSubdominio(sub));
     res.json({ success: true, message: 'Datos de la empresa guardados' });
   } catch (error) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {});
+      client.release();
+    }
     sendError(res, error, 'Error guardando los datos de la empresa');
   }
 };
