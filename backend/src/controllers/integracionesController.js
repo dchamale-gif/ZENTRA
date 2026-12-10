@@ -415,6 +415,7 @@ const sincronizarWeb = async (row) => {
 
     // Los artículos nuevos del ERP se crean en la web antes de enviar existencias.
     const creadosEnWeb = await crearEnWeb(conn, config, rows);
+    const datosWeb = await enviarDatos(conn, config, rows);
     const conciliacion = dosVias
       ? await conciliarExistencias(conn, config, rows)
       : erpManda ? await enviarExistencias(conn, config, rows) : null;
@@ -438,6 +439,7 @@ const sincronizarWeb = async (row) => {
       total: rows.length,
       ...(conciliacion ? { enviadosWeb: conciliacion.enviados, recibidosWeb: conciliacion.recibidos } : {}),
       ...(creadosEnWeb ? { creadosEnWeb: creadosEnWeb.creados } : {}),
+      ...(datosWeb ? { datosEnviadosWeb: datosWeb.actualizados } : {}),
       creados: summary.created,
       actualizados: summary.updated,
       sinCambios: summary.unchanged,
@@ -451,6 +453,7 @@ const sincronizarWeb = async (row) => {
         ...summary.errors.slice(0, 20).map((error) => error.message),
         ...(conciliacion?.errores || []).slice(0, 10),
         ...(creadosEnWeb?.errores || []).slice(0, 10),
+        ...(datosWeb?.errores || []).slice(0, 10),
         ...resumirFotosFallidas(fotosFallidas),
         ...(preciosDistintos ? [`${preciosDistintos} artículo${preciosDistintos === 1 ? ' tiene' : 's tienen'} en la web un precio distinto al publicado en el ERP; en Precios elige «Todos», selecciónalos y pulsa «Publicar seleccionados»`] : [])
       ],
@@ -556,6 +559,62 @@ const enviarExistencias = async (conn, config, rows) => {
   return resultado;
 };
 
+// Datos del artículo que, con datosDesde 'erp', el ERP escribe en la web: lo que se edita en
+// Artículos (nombre corregido, descripción, activar o desactivar) llega a la tienda.
+const DATOS_HACIA_WEB = [
+  { campo: 'nombre', columna: 'nombre_articulo' },
+  { campo: 'descripcion', columna: 'descripcion' },
+  { campo: 'activo', columna: 'activo', logico: true }
+];
+
+const esVerdadero = (valor) => valor === true || valor === 1 || ['1', 't', 'true', 'si', 'sí', 'y', 'yes'].includes(String(valor ?? '').trim().toLowerCase());
+
+/**
+ * Escribe en la web el nombre, la descripción y el estado de los artículos que difieren del ERP.
+ * rowsWeb trae codigo y las columnas mapeadas (nombre, descripcion, activo). Un texto vacío en el
+ * ERP no borra el de la web. Devuelve null si los datos los manda la web; si no, { actualizados, errores }.
+ */
+const enviarDatos = async (conn, config, rowsWeb) => {
+  if (config.datosDesde !== 'erp') return null;
+  const campos = DATOS_HACIA_WEB.filter((dato) => config.columnas[dato.campo]);
+  if (!campos.length) return null;
+  const web = new Map(rowsWeb.map((r) => [String(r.codigo ?? '').trim(), r]).filter(([codigo]) => codigo));
+  const { rows: articulos } = await pool.query(
+    'SELECT codigo, nombre_articulo, descripcion, activo FROM codigos_articulos WHERE codigo = ANY($1)',
+    [[...web.keys()]]
+  );
+  const quote = quoteWith(conn.motor);
+  const table = quote(parseIdentifier(config.tabla, 'La tabla'));
+  const codigoCol = quote(parseIdentifier(config.columnas.codigo, 'codigo'));
+  const texto = (valor) => String(valor ?? '').trim();
+  const resultado = { actualizados: 0, errores: [] };
+  for (const articulo of articulos) {
+    const enWeb = web.get(articulo.codigo);
+    const cambios = campos
+      .map((dato) => {
+        if (dato.logico) {
+          const erp = articulo.activo !== false;
+          return erp === esVerdadero(enWeb[dato.campo]) ? null : { dato, valor: erp };
+        }
+        const erp = texto(articulo[dato.columna]);
+        return !erp || erp === texto(enWeb[dato.campo]) ? null : { dato, valor: erp };
+      })
+      .filter(Boolean);
+    if (!cambios.length) continue;
+    try {
+      await conn.query(
+        `UPDATE ${table} SET ${cambios.map(({ dato }, i) => `${quote(parseIdentifier(config.columnas[dato.campo], dato.campo))} = ${conn.param(i + 1)}`).join(', ')}
+         WHERE ${codigoCol} = ${conn.param(cambios.length + 1)}`,
+        [...cambios.map(({ valor }) => valor), articulo.codigo]
+      );
+      resultado.actualizados += 1;
+    } catch (error) {
+      resultado.errores.push(`«${articulo.codigo}»: no se actualizó en la web (${describeConnectionError(error)})`);
+    }
+  }
+  return resultado;
+};
+
 // Existencia que se publica en la web: entera y nunca negativa.
 const existenciaWeb = (cantidad) => Math.max(0, Math.floor(Number(cantidad) || 0));
 
@@ -639,21 +698,27 @@ const crearEnWeb = async (conn, config, rowsWeb, { codigos = null } = {}) => {
 };
 
 // Tras un movimiento del ERP basta leer código y existencia de la web (sin importar productos ni fotos).
-// Si está activo, también crea en la web los artículos nuevos del ERP.
+// Si está activo, también crea en la web los artículos nuevos del ERP; con los datos del ERP al
+// mando, lleva además el nombre, la descripción y el estado editados en Artículos.
 const enviarExistenciasSolo = async (row) => {
   const { config } = row;
   const conn = await connect({ ...config, password: passwordFor(row), escritura: true });
   try {
     const quote = quoteWith(conn.motor);
     const table = quote(parseIdentifier(config.tabla, 'La tabla'));
-    const rows = await conn.query(
-      `SELECT ${quote(parseIdentifier(config.columnas.codigo, 'codigo'))} AS ${quote(['codigo'])},
-              ${quote(parseIdentifier(config.columnas.existencia, 'existencia'))} AS ${quote(['existencia'])}
-       FROM ${table} LIMIT ${MAX_IMPORT_ROWS + 1}`
-    );
+    const datos = config.datosDesde === 'erp' ? DATOS_HACIA_WEB.filter((dato) => config.columnas[dato.campo]) : [];
+    const columnas = ['codigo', 'existencia', ...datos.map((dato) => dato.campo)]
+      .map((campo) => `${quote(parseIdentifier(config.columnas[campo], campo))} AS ${quote([campo])}`);
+    const rows = await conn.query(`SELECT ${columnas.join(', ')} FROM ${table} LIMIT ${MAX_IMPORT_ROWS + 1}`);
     const creados = await crearEnWeb(conn, config, rows);
+    const datosWeb = await enviarDatos(conn, config, rows);
     const resultado = await enviarExistencias(conn, config, rows);
-    return { ...resultado, creadosEnWeb: creados?.creados || 0, errores: [...resultado.errores, ...(creados?.errores || [])] };
+    return {
+      ...resultado,
+      creadosEnWeb: creados?.creados || 0,
+      datosEnviadosWeb: datosWeb?.actualizados || 0,
+      errores: [...resultado.errores, ...(creados?.errores || []), ...(datosWeb?.errores || [])]
+    };
   } finally {
     conn.close();
   }

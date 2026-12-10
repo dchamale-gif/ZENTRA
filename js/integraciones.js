@@ -177,6 +177,7 @@ const IntegracionModule = {
             r.fotosFallidas ? `${r.fotosFallidas} fotos sin cargar` : '',
             r.enviadosWeb ? `existencia enviada a la web en ${r.enviadosWeb}` : '',
             r.recibidosWeb ? `existencia recibida de la web en ${r.recibidosWeb}` : '',
+            r.datosEnviadosWeb ? `nombre o estado actualizado en la web en ${r.datosEnviadosWeb}` : '',
             r.fallidos ? `${r.fallidos} con error` : ''
         ].filter(Boolean);
         return `${partes.join(', ')}${r.segundos !== undefined ? ` (${r.segundos} s)` : ''}.`;
