@@ -35,6 +35,7 @@ const mapArticulo = (row, config) => {
   const costo = Number(row.precio_costo) || 0;
   const publicado = Number(row.precio_unitario) || 0;
   const sugerido = precioSugerido(costo, margen, config.redondeo);
+  const diferencia = sugerido === null ? 0 : sugerido - publicado;
   return {
     id: row.id,
     codigo: row.codigo,
@@ -48,7 +49,12 @@ const mapArticulo = (row, config) => {
     sugerido,
     // Margen real del precio publicado, sobre el costo.
     margenActual: costo > 0 && publicado > 0 ? Math.round(((publicado - costo) / costo) * 1000) / 10 : null,
-    pendiente: sugerido !== null && Math.abs(sugerido - publicado) >= 0.005
+    // Publicar el sugerido bajaría el precio de hoy.
+    baja: sugerido !== null && publicado > 0 && diferencia <= -0.005,
+    // Por publicar: se vende por debajo de su margen, no tiene precio, o tiene margen propio
+    // que aún no se aplicó. Si gana más que el margen de la empresa no es tarea pendiente:
+    // el margen de la empresa es un mínimo, no una orden de bajar precios.
+    pendiente: sugerido !== null && (diferencia >= 0.005 || publicado <= 0 || (margenPropio !== null && Math.abs(diferencia) >= 0.005))
   };
 };
 
@@ -68,6 +74,8 @@ const listar = async (req, res) => {
       articulos,
       resumen: {
         pendientes: articulos.filter((a) => a.pendiente).length,
+        // Ganan más que su margen: publicarles el sugerido bajaría su precio.
+        sobreMargen: articulos.filter((a) => a.baja && !a.pendiente).length,
         sinCosto: articulos.filter((a) => a.sugerido === null).length
       }
     });
@@ -108,10 +116,29 @@ const guardarConfig = async (req, res) => {
  */
 const asignarMargen = async (req, res) => {
   try {
-    const margen = leerMargen(req.body.margen, { permitirVacio: true });
     const ids = Array.isArray(req.body.ids) ? req.body.ids.map(String).slice(0, 5000) : null;
     const seccion = req.body.seccion ? String(req.body.seccion) : null;
     if (!ids?.length && !seccion) throw httpError(400, 'Elige los artículos o la sección');
+
+    // «actual»: cada artículo guarda como margen propio el que gana hoy con su precio publicado,
+    // para que un cambio de costo mantenga su margen en vez de caer al de la empresa.
+    if (req.body.margen === 'actual') {
+      if (!ids?.length) throw httpError(400, 'Elige los artículos');
+      const { rowCount } = await pool.query(
+        `UPDATE codigos_articulos
+         SET margen = LEAST(1000, ROUND((precio_unitario - precio_costo) / precio_costo * 100, 2)), updated_at = NOW()
+         WHERE id::text = ANY($1) AND precio_costo > 0 AND precio_unitario >= precio_costo`,
+        [ids]
+      );
+      const omitidos = ids.length - rowCount;
+      return res.json({
+        success: true,
+        message: `${rowCount} artículo${rowCount === 1 ? '' : 's'} guardan su margen de hoy como margen propio.` +
+          (omitidos ? ` ${omitidos} sin precio de compra o vendidos bajo el costo quedaron igual.` : '')
+      });
+    }
+
+    const margen = leerMargen(req.body.margen, { permitirVacio: true });
     const { rowCount } = ids?.length
       ? await pool.query('UPDATE codigos_articulos SET margen = $1, updated_at = NOW() WHERE id::text = ANY($2)', [margen, ids])
       : await pool.query(
@@ -147,6 +174,7 @@ const publicar = async (req, res) => {
     );
     const porId = new Map(rows.map((row) => [String(row.id), row]));
     const publicados = [];
+    const bajan = [];
     for (const pedido of pedidos) {
       const row = porId.get(String(pedido.id));
       if (!row) continue;
@@ -156,8 +184,16 @@ const publicar = async (req, res) => {
         : Math.round(Number(pedido.precio) * 100) / 100;
       if (precio === null) throw httpError(400, `«${articulo.nombre}» no tiene precio de compra; escribe el precio a mano`);
       if (!Number.isFinite(precio) || precio <= 0 || precio > MAX_PRECIO) throw httpError(400, `El precio de «${articulo.nombre}» no es válido`);
+      if (articulo.publicado > 0 && precio <= articulo.publicado - 0.005) {
+        bajan.push(`«${articulo.nombre}» de Q${articulo.publicado.toFixed(2)} a Q${precio.toFixed(2)}`);
+      }
       await client.query('UPDATE codigos_articulos SET precio_unitario = $1, updated_at = NOW() WHERE id = $2', [precio, row.id]);
       publicados.push({ codigo: row.codigo, precio });
+    }
+    // Bajar precios solo con confirmación expresa (la pantalla la pide mostrando cada baja).
+    if (bajan.length && req.body.permitirBajar !== true) {
+      throw httpError(409, `${bajan.length === 1 ? 'Este precio bajaría' : `${bajan.length} precios bajarían`}: ` +
+        `${bajan.slice(0, 3).join(', ')}${bajan.length > 3 ? '…' : ''}. Confírmalo para publicarlo.`);
     }
     await client.query('COMMIT');
     client.release();

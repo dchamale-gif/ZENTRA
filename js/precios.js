@@ -26,6 +26,7 @@ const PreciosModule = {
             this.render();
         });
         this.field('preciosAplicarMargen').addEventListener('click', () => this.aplicarMargen());
+        this.field('preciosMargenActual').addEventListener('click', () => this.fijarMargenActual());
         this.field('preciosPublicar').addEventListener('click', () => this.publicar([...this.state.seleccion]));
     },
 
@@ -81,8 +82,14 @@ const PreciosModule = {
         const texto = this.field('preciosBuscar').value.trim().toLowerCase();
         const filtro = this.field('preciosFiltro').value;
         const seccion = this.field('preciosSeccion').value;
+        const pasaFiltro = (a) => ({
+            todos: true,
+            pendientes: a.pendiente,
+            sobreMargen: a.baja && !a.pendiente,
+            sinCosto: a.sugerido === null
+        })[filtro] ?? true;
         return data.articulos.filter((a) =>
-            (filtro === 'todos' || (filtro === 'pendientes' ? a.pendiente : a.sugerido === null)) &&
+            pasaFiltro(a) &&
             (!seccion || a.seccion === seccion) &&
             (!texto || `${a.nombre} ${a.codigo}`.toLowerCase().includes(texto)));
     },
@@ -93,6 +100,7 @@ const PreciosModule = {
         const q = (value) => (value === null || value === undefined ? '—' : formatQ(value));
         this.field('preciosResumen').innerHTML = [
             ['Por publicar', data.resumen.pendientes, data.resumen.pendientes ? 'is-warning' : ''],
+            [`Ganan más del ${data.config.margenDefecto} %`, data.resumen.sobreMargen ?? 0, ''],
             ['Sin precio de compra', data.resumen.sinCosto, ''],
             ['Margen por defecto', `${data.config.margenDefecto} %`, '']
         ].map(([label, value, tone]) => `<div class="stat-tile ${tone}"><span class="stat-label">${label}</span><span class="stat-value">${value}</span></div>`).join('');
@@ -103,7 +111,7 @@ const PreciosModule = {
         if (!filas.length) {
             const filtro = this.field('preciosFiltro').value;
             body.innerHTML = `<tr><td colspan="7">${filtro === 'pendientes'
-                ? 'No hay precios por publicar: todos coinciden con su margen.'
+                ? 'No hay precios por publicar: ninguno se vende por debajo de su margen.'
                 : 'Ningún artículo coincide con la búsqueda.'}</td></tr>`;
         } else {
             body.innerHTML = filas.map((a) => {
@@ -118,8 +126,8 @@ const PreciosModule = {
                         ${a.margenActual !== null ? `<small class="text-muted">hoy ${a.margenActual} %</small>` : ''}
                     </td>
                     <td class="text-right">${q(a.publicado)}</td>
-                    <td class="text-right">${a.sugerido === null ? '—' : `<strong>${q(a.sugerido)}</strong>${a.pendiente
-                        ? `<br><small class="${diferencia > 0 ? 'precio-sube' : 'precio-baja'}">${diferencia > 0 ? '+' : '−'}${formatQ(Math.abs(diferencia))}</small>` : ''}`}</td>
+                    <td class="text-right">${a.sugerido === null ? '—' : `<strong>${q(a.sugerido)}</strong>${Math.abs(diferencia) >= 0.005
+                        ? `<br><small class="${diferencia > 0 ? 'precio-sube' : 'precio-baja'}">${diferencia > 0 ? '+' : '−'}${formatQ(Math.abs(diferencia))}${a.baja ? ' (bajaría)' : ''}</small>` : ''}`}</td>
                     <td>${editar && a.pendiente ? `<button type="button" class="btn btn-secondary btn-small" data-publicar="${this.escape(a.id)}">Publicar</button>` : ''}</td>
                 </tr>`;
             }).join('');
@@ -173,16 +181,40 @@ const PreciosModule = {
             showNotification(`${sinSugerido.length} sin precio de compra no se pueden calcular; quítalos de la selección o ponles costo.`, 'warning');
             return;
         }
-        if (articulos.length > 1 && !confirm(`¿Publicar ${articulos.length} precios? Se actualizan el punto de venta y la página web.`)) return;
+        // Bajar un precio nunca va con un solo clic: se muestra cuánto baja y el margen que se pierde.
+        const bajan = articulos.filter((a) => a.baja);
+        const detalle = (a) => `• ${a.nombre}: ${formatQ(a.publicado)} → ${formatQ(a.sugerido)}` +
+            (a.margenActual !== null ? ` (margen ${a.margenActual} % → ${a.margen} %)` : '');
+        if (bajan.length) {
+            const lista = bajan.slice(0, 8).map(detalle).join('\n') + (bajan.length > 8 ? `\n…y ${bajan.length - 8} más` : '');
+            const mensaje = bajan.length === articulos.length
+                ? `${bajan.length === 1 ? 'Este precio va a BAJAR' : `Estos ${bajan.length} precios van a BAJAR`} en el punto de venta y en la página web:\n\n${lista}\n\n` +
+                  `Si ganan más que el margen de la empresa a propósito, usa «Guardar su margen de hoy» en vez de publicar.\n\n¿Bajar el precio?`
+                : `De ${articulos.length} precios, ${bajan.length} van a BAJAR en el punto de venta y en la página web:\n\n${lista}\n\n¿Publicar todos de todos modos?`;
+            if (!confirm(mensaje)) return;
+        } else if (articulos.length > 1 && !confirm(`¿Publicar ${articulos.length} precios? Se actualizan el punto de venta y la página web.`)) return;
         await this.run(async () => {
             const data = await this.request('/api/precios/publicar', {
                 method: 'POST',
-                body: JSON.stringify({ items: articulos.map((a) => ({ id: a.id })) })
+                body: JSON.stringify({ items: articulos.map((a) => ({ id: a.id })), permitirBajar: bajan.length > 0 })
             });
             ids.forEach((id) => this.state.seleccion.delete(id));
             showNotification(data.message, data.web && !data.web.ok ? 'warning' : 'success');
             await this.load();
         }, button);
+    },
+
+    // Cada seleccionado guarda como margen propio el que gana hoy: su precio no cambia y, si
+    // sube el costo, el sugerido mantiene ese margen en vez de caer al de la empresa.
+    async fijarMargenActual() {
+        const n = this.state.seleccion.size;
+        if (!confirm(`¿Guardar el margen que ganan hoy ${n} artículo${n === 1 ? '' : 's'} como su margen propio? Los precios no cambian.`)) return;
+        await this.run(async () => {
+            const data = await this.request('/api/precios/margen', { method: 'PUT', body: JSON.stringify({ ids: [...this.state.seleccion], margen: 'actual' }) });
+            showNotification(data.message, 'success');
+            this.state.seleccion.clear();
+            await this.load();
+        }, this.field('preciosMargenActual'));
     },
 
     async guardarConfig() {
